@@ -1,0 +1,1545 @@
+<!DOCTYPE html>
+<!--
+  SPMS 备件辅料仓管系统 (Spare Parts Management System)
+  作者：菜鸟大叔 (@rookie-uncle / @Colton1982)
+  邮箱：510658927@qq.com  QQ：510658927
+  Gitee：https://gitee.com/rookie-uncle
+  GitHub：https://github.com/Colton1982
+  Copyright (c) 2026 rookie-uncle. All rights reserved.
+  开源协议：Apache-2.0
+-->
+<html lang="{{ cur_lang }}" dir="{{ cur_dir or 'ltr' }}" data-brand-follow="{{ '1' if not (brand and brand.title_color_custom and brand.title_color) else '0' }}">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{% block title %}Inventory Management System{% endblock %}</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='20261203o') }}">
+<style>
+  :root{
+    --primary: {{ theme.primary }};
+    --primary-d: {{ theme.primary_d }};
+    --bg: {{ theme.bg }};
+    --sidebar-text: {{ theme.sidebar_text }};
+    {% if brand.title_color %}--brand-title-fg: {{ brand.title_color }};{% endif %}
+    {% if brand.subtitle_color %}--brand-sub-fg: {{ brand.subtitle_color }};{% endif %}
+    --sidebar-hover: color-mix(in srgb, var(--sidebar-text) 10%, transparent);
+    --sidebar-border: color-mix(in srgb, var(--sidebar-text) 14%, transparent);
+    --sidebar-foot: color-mix(in srgb, var(--sidebar-text) 48%, transparent);
+    --sidebar-width: {{ nav_style.menu_width }}px;
+    --nav-font-size: {{ nav_style.font_size }}px;
+    --nav-icon-size: {{ nav_style.icon_size }}px;
+    --nav-item-padding: {{ nav_style.item_padding }}px;
+    --nav-item-radius: {{ nav_style.item_radius }}px;
+    --sidebar-top: {{ nav_style.sidebar_top }};
+    --sidebar-bottom: {{ nav_style.sidebar_bottom }};
+    {# 值已由 _safe_font_stack 白名单校验；此处必须 safe，否则引号被转成 &#39; 后 CSS 不认。 #}
+    {% if nav_style.font_family %}--nav-font-family: {{ nav_style.font_family | safe }};{% endif %}
+  }
+</style>
+<style>
+.guest-banner{background:#fff7ed;color:#b45309;border-bottom:1px solid #fde68a;font-size:13px;padding:6px 14px;text-align:center}
+/* 审批单/申请单抬头里的「申请人」：一眼先看到是谁提的单，不再和旁边的元信息糊成一片 */
+.app-who{font-weight:700;font-size:13px;color:var(--text,#0f172a);letter-spacing:.2px}
+.nav-badge{
+  position:absolute;right:14px;top:50%;transform:translateY(-50%);
+  min-width:18px;height:18px;padding:0 5px;border-radius:9px;
+  background:#e11d48;color:#fff;font-size:11px;line-height:18px;
+  text-align:center;font-weight:600;box-sizing:border-box;
+}
+</style>
+<script>
+/* v1.2 P0：折叠态必须在 body 渲染前定好，否则刷新/跳页会先闪一下展开再收起。
+   这里同步读 localStorage 给 html 打标记，CSS 用 html.sidebar-collapsed 控制。 */
+(function(){
+  var root = document.documentElement;
+  try{
+    if(window.innerWidth > 800 && localStorage.getItem('spms_sidebar_collapsed') === '1'){
+      root.classList.add('sidebar-collapsed');
+    }
+  }catch(e){}
+  /* v1.2.1：侧栏宽度个人偏好存 Cookie，必须在 body 渲染前应用，
+     否则会先闪一下服务端默认宽度再跳到用户调过的宽度。
+     内联样式优先级高于 :root，能覆盖服务端渲染的 --sidebar-width；
+     脏值/越界值直接忽略，窄屏侧栏横排则宽度无意义。 */
+  try{
+    if(window.innerWidth > 800){
+      var m = document.cookie.match(/(?:^|;\s*)spms_sidebar_width=(\d+)/);
+      if(m){
+        var w = parseInt(m[1], 10);
+        if(w >= 160 && w <= 420){ root.style.setProperty('--sidebar-width', w + 'px'); }
+      }
+    }
+  }catch(e){}
+  /* v1.3：记住服务端当前全局宽度（不含本机 Cookie 覆盖），供双击手柄精确复位。
+     不能从 getComputedStyle 取——那已经是 Cookie 覆盖后的值。 */
+  window._spmsDefaultSidebarWidth = {{ nav_style.menu_width | tojson }};
+})();
+window._TRJSON = {{ tr_json | tojson | safe }};
+/* 当前语言，供漏词上报判断用：中文是原文，zh 模式查不到不算漏 */
+window.CURLANG = {{ cur_lang | tojson | safe }};
+/* 漏词上报：取词落空时记下 key，攒 3 秒批量发后端。
+   静态扫描只看得到源码里写死的字面量；「前缀+变量+后缀」拼出来的、
+   从数据库读出来的中文，只有页面真正渲染那一刻才会暴露 —— 这里是唯一捕获点。
+   上报静默失败即可，绝不影响页面本身。 */
+window._TRMISSQ = [];
+window._TRMISSN = {};
+/* 只上报「像界面文案」的键：含汉字，或「占位符 + 全角标点」格式串。
+   日志行、已经翻好的整句、纯标点都不报 —— 报上去也只会变成僵尸词条。 */
+window._TRISCOPY = /[\u4e00-\u9fff]|[（）「」『』，。：；！？、—…“”‘’][^（）「」『』，。：；！？、—…“”‘’]*[0-9A-Za-z]/;
+window._trMiss = function(k){
+  if (window.CURLANG === 'zh' || !k || k.length > 200 || window._TRMISSN[k]) return;
+  if (typeof k !== 'string' || !window._TRISCOPY.test(k)) return;
+  if (/[A-Za-z]:[\\/]|\\\\|\.(db|exe|bat|py|json|log|sqlite3?)\b/.test(k)) return;
+  window._TRMISSN[k] = 1;
+  window._TRMISSQ.push(k);
+  clearTimeout(window._TRMISS_T);
+  window._TRMISS_T = setTimeout(function(){
+    var keys = window._TRMISSQ.slice(0, 40);
+    window._TRMISSQ = [];
+    if (!keys.length) return;
+    try {
+      fetch('/api/lang/miss', {method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({keys: keys, page: location.pathname})}
+      ).catch(function(){});
+    } catch(e){}
+  }, 3000);
+};
+/* 当前语言区域标签，供 toLocaleString / Intl 使用 */
+window.LOCALE = {{ cur_locale | tojson | safe }};
+/* 数字进位体系：wan（万/亿）或 short（K/M/B）。图表 Y 轴按它取舍，
+   不是把「万」这个字翻译掉——那样 5万 会变成 510K。 */
+window.NUM_SCALE = {{ (cur_scale or 'short') | tojson | safe }};
+/* 全角/半角标点：图表 tooltip 这类前端拼接用得到（英文冒号后要留空格） */
+window.COLON = {{ ('：' if cur_lang in ('zh','ja') else ': ') | tojson | safe }};
+/* 括号：中文全角（紧贴），英文半角（前面带一个空格），和后端 mk() 一致 */
+window.MK_O = {{ mk('（') | tojson | safe }};
+window.MK_C = {{ mk('）') | tojson | safe }};
+/* 数字与单位之间：中文紧凑（1,234件），西文要空格（1,234 pcs） */
+window.SP = {{ ('' if cur_lang in ('zh','ja') else ' ') | tojson | safe }};
+/* TR：整串查表。词条若是复数字典（{one,few,many,other}）取 other，
+   这样老代码 TR('…') 不会把对象打印到界面上。 */
+window.TR = function(k){
+  var hit = window._TRJSON && Object.prototype.hasOwnProperty.call(window._TRJSON, k);
+  var v = hit ? window._TRJSON[k] : k;
+  if (!hit) { window._trMiss(k); }
+  if (v && typeof v === 'object') { return v.other || v.one || v.many || v.few || k; }
+  return v;
+};
+/* TRP：带占位符。TRP(key, {n: 5}) 会把 key 里的 {n} 换成 5。
+   前端过去没有这个能力，只能「前缀 + n + 后缀」硬拼，一拼就出现中英混杂的碎句。 */
+window.TRP = function(k, p){
+  var s = window.TR(k);
+  if (p) {
+    for (var key in p) {
+      if (Object.prototype.hasOwnProperty.call(p, key)) {
+        s = s.split('{' + key + '}').join(p[key]);
+      }
+    }
+  }
+  return s;
+};
+/* TRN：复数。TRN('records.count', 5) → 5 records / 5 записи。
+   复数规则不在前端重写一遍，服务端已经把翻译好的各形式放进词条，
+   这里只按 n 选一个（CLDR 的 one/many 选择由服务端语言档案决定，
+   因此这里只做「是否为 1」的粗分，细分的 few/many 交给 tn() 在服务端渲染）。 */
+window.TRN = function(k, n, p){
+  var v = window._TRJSON && Object.prototype.hasOwnProperty.call(window._TRJSON, k) ? window._TRJSON[k] : null;
+  if (v == null) { window._trMiss(k); }
+  var s;
+  if (v && typeof v === 'object') {
+    if (n === 1 && v.one) { s = v.one; }
+    else { s = v.other || v.many || v.few || v.one || k; }
+  } else {
+    s = (typeof v === 'string' && v) ? v : k;
+  }
+  var pr = {n: n, count: n};
+  if (p) { for (var key in p) { if (Object.prototype.hasOwnProperty.call(p, key)) { pr[key] = p[key]; } } }
+  for (var key2 in pr) {
+    if (Object.prototype.hasOwnProperty.call(pr, key2)) {
+      s = s.split('{' + key2 + '}').join(pr[key2]);
+    }
+  }
+  return s;
+};
+/* v1.0.60：alert 改成右上角非阻塞提示条。
+   还回/执行/校验这类结果提示不需要用户点「确定」才能继续，原生 alert 会打断连续操作。
+   confirm 保留（删除、恢复等破坏性动作仍需二次确认）。 */
+window.spmsToast = function(msg, kind){
+  var text = String(msg == null ? '' : msg);
+  if(!document.body) return;
+  var box = document.getElementById('spms-toasts');
+  if(!box){
+    box = document.createElement('div'); box.id = 'spms-toasts'; box.className = 'spms-toasts';
+    document.body.appendChild(box);
+  }
+  // v1.0.66：同一句话连续触发只保留一条并顺延消失时间；最多同时显示 3 条，
+  // 免得反复点按钮时右上角叠一排相同提示把页面挡住。
+  var now = (Date.now ? Date.now() : +new Date());
+  if(box._lastText === text && box._lastAt && now - box._lastAt < 1500 && box._lastEl && box._lastEl.parentNode){
+    clearTimeout(box._lastEl._timer);
+    box._lastEl._timer = setTimeout(function(){ if(box._lastEl && box._lastEl.parentNode) box._lastEl.parentNode.removeChild(box._lastEl); }, 5000);
+    box._lastAt = now;
+    return box._lastEl;
+  }
+  while(box.children.length >= 3){
+    var old = box.firstChild;
+    clearTimeout(old._timer);
+    box.removeChild(old);
+  }
+  var el = document.createElement('div');
+  el.className = 'spms-toast' + (kind === 'error' ? ' spms-toast-error' : '');
+  var span = document.createElement('span'); span.textContent = text;
+  var x = document.createElement('button'); x.type = 'button'; x.className = 'spms-toast-x';
+  x.textContent = '×'; x.setAttribute('aria-label', TR('关闭'));
+  x.onclick = function(){ if(el.parentNode) el.parentNode.removeChild(el); };
+  el.appendChild(span); el.appendChild(x); box.appendChild(el);
+  el._timer = setTimeout(function(){ if(el.parentNode) el.parentNode.removeChild(el); }, 5000);
+  box._lastText = text; box._lastAt = now; box._lastEl = el;
+  return el;
+};
+window.alert = function(msg){
+  var s = String(msg == null ? '' : msg);
+  return window.spmsToast(msg, /\u5931\u8d25|\u9519\u8bef|\u4e0d\u80fd|\u5fc5\u987b|\u8bf7/.test(s) ? 'error' : null);
+};
+/* v1.0.75：侧栏宽度只认管理员配置，不再按最长菜单项自动撑宽。
+   其它语言（法语/俄语等）菜单名更长，旧逻辑会把侧栏一路撑到 560px，
+   把内容区挤窄；现在固定宽度 + 菜单项文字换行。
+   v1.2 P0：在此之上叠加「折叠 + 滑动指示器」，两档都只管自己那部分。 */
+document.addEventListener('DOMContentLoaded', function(){
+  var items = document.querySelectorAll('.nav-item');
+  for (var i = 0; i < items.length; i++) {
+    if (items[i].querySelector('.nav-badge')) items[i].classList.add('has-badge');
+  }
+
+  /* v1.2：菜单滚动位置跨页保持。侧栏是可滚动的独立容器，整页跳转时浏览器只重置
+     主文档滚动条，.nav 的 scrollTop 不会自动带回，导致点底部菜单后弹回顶部。
+     存 sessionStorage（按标签页隔离），点菜单前先写一次，滚动时也持续同步。 */
+  var SCROLL_KEY = 'spms_nav_scroll';
+  var navBox = document.querySelector('.nav');
+  if(navBox){
+    var scrolling = false;
+    navBox.addEventListener('scroll', function(){
+      if(scrolling) return;
+      scrolling = true;
+      requestAnimationFrame(function(){
+        try{ sessionStorage.setItem(SCROLL_KEY, String(navBox.scrollTop)); }catch(e){}
+        scrolling = false;
+      });
+    }, {passive:true});
+    // 点击时立刻落盘——滚动事件可能还没触发就跳页了
+    for (var j = 0; j < items.length; j++) {
+      items[j].addEventListener('click', function(){
+        try{ sessionStorage.setItem(SCROLL_KEY, String(navBox.scrollTop)); }catch(e){}
+      });
+    }
+  }
+
+  /* ---- 折叠：状态存本机 localStorage，刷新后保持；窄屏不参与 ----
+     折叠标记挂在 html 上（见 head 顶部早期脚本），body 渲染前就已生效，
+     刷新/跳页不会再先闪一下展开。这里只负责同步按钮文案。 */
+  var COLLAPSE_KEY = 'spms_sidebar_collapsed';
+  var root = document.documentElement;
+  var collapseBtn = document.getElementById('sidebarCollapseBtn');
+  function narrow(){ return window.innerWidth <= 800; }
+  function applyCollapsed(on){
+    if(narrow()) on = false;
+    if(on) root.classList.add('sidebar-collapsed'); else root.classList.remove('sidebar-collapsed');
+    /* v1.4.0：折叠/展开切换后重算 LOGO 容器宽度（fitBrandLogo 会走早退分支只重设 setBox）。 */
+    try{
+      var lg = document.querySelector('.brand-logo');
+      if(lg && lg.naturalWidth) fitBrandLogo(lg);
+    }catch(e){}
+    if(collapseBtn){
+      collapseBtn.setAttribute('aria-expanded', on ? 'false' : 'true');
+      var txt = collapseBtn.getAttribute(on ? 'data-label-expand' : 'data-label-collapse') || TR(on ? '展开侧栏' : '收起侧栏');
+      collapseBtn.title = txt;
+      collapseBtn.setAttribute('aria-label', txt);
+      var lab = collapseBtn.querySelector('.collapse-label');
+      if(lab) lab.textContent = txt;
+    }
+  }
+  function readCollapsed(){ try{ return localStorage.getItem(COLLAPSE_KEY) === '1'; }catch(e){ return false; } }
+  /* v1.3：窗口由宽屏缩到窄屏时，早期脚本打上的 sidebar-collapsed 会残留，
+     CSS 里 html.sidebar-collapsed 的 64px 特异性高于媒体查询的 100%，
+     窄屏横排导航会被挤成一条。这里跟随断点重算，不需要刷新页面。 */
+  window.addEventListener('resize', function(){
+    applyCollapsed(readCollapsed());
+  });
+  if(collapseBtn){
+    collapseBtn.addEventListener('click', function(){
+      var on = !root.classList.contains('sidebar-collapsed');
+      try{ localStorage.setItem(COLLAPSE_KEY, on ? '1' : '0'); }catch(e){}
+      applyCollapsed(on);
+    });
+  }
+
+  applyCollapsed(readCollapsed());
+
+  /* v1.2.1：侧栏宽度拖拽手柄。宽度写 Cookie（365 天），下次访问自动恢复。
+     手柄只挂在桌面宽屏、未折叠时；窄屏侧栏横排、折叠态 64px 固定宽度都不参与。
+     拖动过程直接改 --sidebar-width，`.sidebar`/`.main` 会同时跟随，无需手动算边距。 */
+  var resizer = document.getElementById('sidebarResizer');
+  var WIDTH_KEY = 'spms_sidebar_width';
+  var MIN_W = 160, MAX_W = 420;
+  /* 双击复位要回到「当前服务端/管理员配置」的宽度，而不是打开页面那一刻的旧值：
+     applyTheme 收到新 nav.menu_width 时会同步更新这个变量。 */
+  /* 早段脚本已写入服务端配置值；这里兜底一次，别用 computed style（含 Cookie 覆盖）。 */
+  if(!window._spmsDefaultSidebarWidth) window._spmsDefaultSidebarWidth = 240;
+  function writeWidthCookie(w){
+    try{ document.cookie = WIDTH_KEY + '=' + w + ';path=/;max-age=31536000;samesite=lax'; }catch(e){}
+  }
+  function clearWidthCookie(){
+    try{ document.cookie = WIDTH_KEY + '=;path=/;max-age=0;samesite=lax'; }catch(e){}
+  }
+  function setSidebarWidth(px){
+    px = Math.max(MIN_W, Math.min(MAX_W, Math.round(px)));
+    root.style.setProperty('--sidebar-width', px + 'px');
+    return px;
+  }
+  if(resizer){
+    var resizing = false, startX = 0, moved = false, lastUpAt = 0;
+    function canResize(){ return window.innerWidth > 800 && !root.classList.contains('sidebar-collapsed'); }
+    resizer.addEventListener('mousedown', function(e){
+      if(!canResize()) return;
+      e.preventDefault();
+      resizing = true; moved = false; startX = e.clientX;
+      document.body.classList.add('sidebar-resizing');
+      resizer.classList.add('dragging');
+    });
+    document.addEventListener('mousemove', function(e){
+      if(!resizing) return;
+      if(Math.abs(e.clientX - startX) > 3) moved = true;
+      // 侧栏左缘固定在 x=0，鼠标横坐标即目标宽度
+      setSidebarWidth(e.clientX);
+    });
+    document.addEventListener('mouseup', function(){
+      if(!resizing) return;
+      resizing = false;
+      document.body.classList.remove('sidebar-resizing');
+      resizer.classList.remove('dragging');
+      // 双击复位：两次「未拖动」的点击间隔 < 350ms，视为双击。
+      // 不用 dblclick 事件——它在 setPointerCapture/快速拖动下容易被吞。
+      var now = (Date.now ? Date.now() : +new Date());
+      if(!moved && now - lastUpAt < 350){
+        clearWidthCookie();
+        // 用 applyTheme 同步过的最新全局宽度，removeProperty 会回落到页面加载时的旧 :root 值
+        setSidebarWidth(window._spmsDefaultSidebarWidth || 240);
+        lastUpAt = 0;
+        return;
+      }
+      lastUpAt = moved ? 0 : now;
+      var cur = parseInt(getComputedStyle(root).getPropertyValue('--sidebar-width'), 10);
+      if(cur >= MIN_W && cur <= MAX_W) writeWidthCookie(cur);
+    });
+  }
+
+  // 等折叠状态和高亮样式都稳定后再恢复滚动位置，避免被后续布局夹回 0。
+  if(navBox){
+    var savedTop = 0;
+    try{ savedTop = Number(sessionStorage.getItem(SCROLL_KEY)) || 0; }catch(e){}
+    requestAnimationFrame(function(){ requestAnimationFrame(function(){
+      navBox.scrollTop = savedTop;
+      // 菜单项变少时浏览器会夹紧，回写夹紧后的值，免得下次又拿旧的大数
+      try{ sessionStorage.setItem(SCROLL_KEY, String(navBox.scrollTop)); }catch(e){}
+    }); });
+  }
+});
+</script>
+</head>
+<body{% if not ui_hints %} class="no-hints"{% endif %}>
+{% if cur_user %}
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand" {% if brand and brand.font_family %}style="font-family:{{ brand.font_family }}"{% endif %}>
+      {# v1.3.6：上下结构 + LOGO 展示窗。齿轮与 LOGO 图都保留在 DOM，靠 display 切换；
+         展示窗 --logo-h 取品牌设置的高度，宽固定为高*1.5、折叠态 48×48（长宽限死）。 #}
+      <div class="brand-mark" data-shape="{{ brand.logo_shape|default('rect') if brand else 'rect' }}" data-effect="{{ brand.logo_effect|default('flat') if brand else 'flat' }}" data-precut="{{ 1 if brand and brand.logo_precut|default(0) else 0 }}" style="--logo-h:{{ brand.logo_height or 40 if brand else 40 }}px">
+      <div class="brand-icon" style="display:{{ 'none' if brand and brand.logo_file else 'flex' }}"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></div>
+      <img class="brand-logo" src="{{ url_for('media', fname=brand.logo_file) if brand and brand.logo_file else '' }}" alt="logo" data-logo-file="{{ brand.logo_file if brand and brand.logo_file else '' }}" data-trim-text="{{ 1 if brand and brand.logo_trim_text|default(0) else 0 }}" data-shape="{{ brand.logo_shape|default('rect') if brand else 'rect' }}" data-effect="{{ brand.logo_effect|default('flat') if brand else 'flat' }}" data-precut="{{ 1 if brand and brand.logo_precut|default(0) else 0 }}" style="display:{{ '' if brand and brand.logo_file else 'none' }}" title="{{ brand.title if brand else '' }}">
+      </div>
+      <div class="brand-text">
+        <div class="brand-name" style="font-size:{{ brand.title_size or 16 }}px">{{ brand.title if brand else 'Inventory Management System' }}</div>
+        <div class="brand-sub" style="font-size:{{ brand.subtitle_size or 11 }}px" title="{{ brand.subtitle if brand and brand.subtitle else 'Inventory Management System' }}">{{ brand.subtitle if brand and brand.subtitle else 'Inventory Management System' }}</div>
+      </div>
+    </div>
+    <button type="button" id="sidebarCollapseBtn" class="sidebar-collapse" title="{{ tr('收起侧栏') }}" aria-label="{{ tr('收起侧栏') }}" aria-expanded="true" data-label-collapse="{{ tr('收起侧栏') }}" data-label-expand="{{ tr('展开侧栏') }}">
+      <svg class="ico-expand" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 6l6 6-6 6"/><path d="M20 12H8"/><path d="M5 5v14"/></svg>
+      <svg class="ico-collapse" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 6l-6 6 6 6"/><path d="M4 12h12"/><path d="M19 5v14"/></svg>
+      <span class="collapse-label">{{ tr('收起侧栏') }}</span>
+    </button>
+    <nav class="nav">
+      {% if can('dashboard') %}      <a class="nav-item {{ 'active' if request.path == '/dashboard' }}" href="{{ url_for('dashboard') }}"><span class="nav-ico"><svg viewBox="0 0 24 24" width="{{ nav_style.icon_size }}" height="{{ nav_style.icon_size }}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span><span class="nav-label">{{ tr('nav_dashboard') }}</span></a>{% endif %}
+      {% if can('parts_manage') %}<a class="nav-item {{ 'active' if request.path == '/locations' }}" href="{{ url_for('locations_page') }}"><span class="nav-ico"><svg viewBox="0 0 24 24" width="{{ nav_style.icon_size }}" height="{{ nav_style.icon_size }}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="M2 12l10 5 10-5"/><path d="M2 17l10 5 10-5"/></svg></span><span class="nav-label">{{ tr('nav_locations') }}</span></a>{% endif %}
+      {% if can('parts_manage') %}<a class="nav-item {{ 'active' if request.path == '/parts/manage' }}" href="{{ url_for('parts_manage_page') }}"><span class="nav-ico"><svg viewBox="0 0 24 24" width="{{ nav_style.icon_size }}" height="{{ nav_style.icon_size }}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/></svg></span><span class="nav-label">{{ tr('nav_parts_manage') }}</span></a>{% endif %}
+      <a class="nav-item {{ 'active' if request.path == '/parts' }}" href="{{ url_for('parts_page') }}"><span class="nav-ico"><svg viewBox="0 0 24 24" width="{{ nav_style.icon_size }}" height="{{ nav_style.icon_size }}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></span><span class="nav-label">{{ tr('nav_parts') }}</span></a>
+      {% if can('stale') %}<a class="nav-item {{ 'active' if request.path == '/stale' }}" href="{{ url_for('stale_page') }}"><span class="nav-ico"><svg viewBox="0 0 24 24" width="{{ nav_style.icon_size }}" height="{{ nav_style.icon_size }}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22c4.97 0 9-4.03 9-9s-4.03-9-9-9-9 4.03-9 9 4.03 9 9 9z"/><path d="M12 7v5l3 3"/></svg></span><span class="nav-label">{{ tr('nav_stale') }}</span></a>{% endif %}
+      {% if can('apply') %}<a class="nav-item {{ 'active' if request.path == '/applications' }}" href="{{ url_for('applications_page') }}"><span class="nav-ico"><svg viewBox="0 0 24 24" width="{{ nav_style.icon_size }}" height="{{ nav_style.icon_size }}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg></span><span class="nav-label">{{ tr('nav_apply') }}</span><span class="nav-badge" id="badge-apply" style="display:none">0</span></a>{% endif %}
+      {% if can('stock_inout') %}<a class="nav-item {{ 'active' if request.path == '/inout' }}" href="{{ url_for('inout_page') }}"><span class="nav-ico"><svg viewBox="0 0 24 24" width="{{ nav_style.icon_size }}" height="{{ nav_style.icon_size }}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8v8a2 2 0 0 1-1 1.73l-7 4a2 2 0 0 1-2 0l-7-4A2 2 0 0 1 3 16V8a2 2 0 0 1 1-1.73l7-4a2 2 0 0 1 2 0l7 4A2 2 0 0 1 21 8z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg></span><span class="nav-label">{{ tr('nav_inout') }}</span><span class="nav-badge" id="badge-inout" style="display:none">0</span></a>{% endif %}
+      {% if can('borrow') %}<a class="nav-item {{ 'active' if request.path == '/borrows' }}" href="{{ url_for('borrows_page') }}"><span class="nav-ico"><svg viewBox="0 0 24 24" width="{{ nav_style.icon_size }}" height="{{ nav_style.icon_size }}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M9 7h7M9 11h7"/></svg></span><span class="nav-label">{{ tr('借·换·检·修管理') }}</span><span class="nav-badge" id="badge-borrow" style="display:none">0</span></a>{% endif %}
+      {% if can('stocktake') %}<a class="nav-item {{ 'active' if request.path.startswith('/stocktake') }}" href="{{ url_for('stocktakes_page') }}"><span class="nav-ico"><svg viewBox="0 0 24 24" width="{{ nav_style.icon_size }}" height="{{ nav_style.icon_size }}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m9 12 2 2 4-4"/></svg></span><span class="nav-label">{{ tr('nav_stocktake') }}</span><span class="nav-badge" id="badge-stocktake" style="display:none">0</span></a>{% endif %}
+      {% if can('approve') or can('stocktake') %}<a class="nav-item {{ 'active' if request.path == '/approval' }}" href="{{ url_for('approval_page') }}"><span class="nav-ico"><svg viewBox="0 0 24 24" width="{{ nav_style.icon_size }}" height="{{ nav_style.icon_size }}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.1V12a10 10 0 1 1-5.9-9.1"/><path d="m9 11 3 3L22 4"/></svg></span><span class="nav-label">{{ tr('nav_approval') }}</span><span class="nav-badge" id="badge-approval" style="display:none">0</span></a>{% endif %}
+      {% if can('departments') %}<a class="nav-item {{ 'active' if request.path == '/departments' }}" href="{{ url_for('departments_page') }}"><span class="nav-ico"><svg viewBox="0 0 24 24" width="{{ nav_style.icon_size }}" height="{{ nav_style.icon_size }}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M9 22v-4h6v4"/><path d="M8 6h.01M12 6h.01M16 6h.01M8 10h.01M12 10h.01M16 10h.01M8 14h.01M12 14h.01M16 14h.01"/></svg></span><span class="nav-label">{{ tr('nav_departments') }}</span></a>{% endif %}
+      {% if can('lines_equip') %}<a class="nav-item {{ 'active' if request.path == '/lines' }}" href="{{ url_for('lines_page') }}"><span class="nav-ico"><svg viewBox="0 0 24 24" width="{{ nav_style.icon_size }}" height="{{ nav_style.icon_size }}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 20h20"/><path d="M4 20V9l5 3V9l6 3V5h5v15"/></svg></span><span class="nav-label">{{ tr('nav_lines') }}</span></a>{% endif %}
+      {% if can('user_manage') %}<a class="nav-item {{ 'active' if request.path == '/users' }}" href="{{ url_for('users_page') }}"><span class="nav-ico"><svg viewBox="0 0 24 24" width="{{ nav_style.icon_size }}" height="{{ nav_style.icon_size }}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg></span><span class="nav-label">{{ tr('nav_users') }}</span></a>{% endif %}
+      {% if can('perm_config') %}<a class="nav-item {{ 'active' if request.path == '/permissions' }}" href="{{ url_for('permissions_page') }}"><span class="nav-ico"><svg viewBox="0 0 24 24" width="{{ nav_style.icon_size }}" height="{{ nav_style.icon_size }}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span><span class="nav-label">{{ tr('nav_permissions') }}</span></a>{% endif %}
+      {% if cur_user and cur_user.role == 'admin' %}<a class="nav-item {{ 'active' if request.path == '/settings' }}" href="{{ url_for('system_settings') }}"><span class="nav-ico"><svg viewBox="0 0 24 24" width="{{ nav_style.icon_size }}" height="{{ nav_style.icon_size }}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span><span class="nav-label">{{ tr('nav_settings') }}</span></a>{% endif %}
+      {% if cur_user and cur_user.role in ('admin','warehouse','manager') %}<a class="nav-item {{ 'active' if request.path == '/restore' }}" href="{{ url_for('restore_page') }}"><span class="nav-ico"><svg viewBox="0 0 24 24" width="{{ nav_style.icon_size }}" height="{{ nav_style.icon_size }}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 3"/></svg></span><span class="nav-label">{{ tr('nav_restore') }}</span></a>{% endif %}
+      {% if can('screen_config') %}<a class="nav-item {{ 'active' if request.path == '/screen/config' }}" href="{{ url_for('screen_config') }}"><span class="nav-ico"><svg viewBox="0 0 24 24" width="{{ nav_style.icon_size }}" height="{{ nav_style.icon_size }}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><path d="M1 14h6M9 8h6M17 16h6"/></svg></span><span class="nav-label">{{ tr('nav_screen_config') }}</span></a>{% endif %}
+      <a class="nav-item" href="{{ url_for('screen_page') }}" target="_blank"><span class="nav-ico"><svg viewBox="0 0 24 24" width="{{ nav_style.icon_size }}" height="{{ nav_style.icon_size }}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg></span><span class="nav-label">{{ tr('nav_screen') }}</span></a>
+      {% if can('recycle') %}<a class="nav-item {{ 'active' if request.path == '/parts/recycle' }}" href="{{ url_for('recycle_page') }}"><span class="nav-ico"><svg viewBox="0 0 24 24" width="{{ nav_style.icon_size }}" height="{{ nav_style.icon_size }}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="m19 6-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></span><span class="nav-label">{{ tr('nav_recycle') }}</span></a>{% endif %}
+    </nav>
+    <button type="button" class="sidebar-foot spms-author-link" onclick="spmsOpenAuthor()" title="{{ author.about_title }}">{{ author.footer }}</button>
+    <div class="sidebar-resizer" id="sidebarResizer" title="{{ tr('拖动调整菜单宽度') }}" aria-label="{{ tr('拖动调整菜单宽度') }}" role="separator" aria-orientation="vertical"></div>
+  </aside>
+  <div class="main">
+    <header class="topbar">
+      {% if cur_user.role == 'guest' %}<div class="guest-banner">{{ tr('访客模式') }}{{ mk('：') }}AD {{ tr('账号不在白名单') }}{{ mk('，') }}{{ tr('仅可查阅物料与呆滞物料') }}{{ mk('（') }}{{ session.get('guest_ad_user','') }}{{ mk('）') }}</div>{% endif %}
+      <div class="topbar-title">{% block page_title %}{% endblock %}</div>
+      <div class="topbar-user">
+        <select class="lang-select" title="{{ tr('界面语言') }}"
+                onchange="spmsSetLang(this.value)"
+                style="max-width:130px;padding:3px 6px;font-size:12px;border-radius:6px;border:1px solid var(--line,#d5dbe3);background:var(--card,#fff);color:var(--text,inherit);cursor:pointer">
+          {% for code, name in LANGUAGES.items() %}
+          <option value="{{ code }}" {{ 'selected' if cur_lang == code }}>{{ name }}</option>
+          {% endfor %}
+        </select>
+        <span class="role-badge role-{{ cur_user.role }}">{{ ROLE_NAMES[cur_user.role] }}</span>
+        <span class="user-name">{{ cur_user.display_name }}</span>
+        {% if cur_user.role != 'guest' %}<a class="btn btn-xs" href="{{ url_for('change_password') }}">{{ tr('page_password') }}</a>{% endif %}
+        <a class="btn btn-xs btn-danger" href="{{ url_for('logout') }}">{{ tr('nav_logout') }}</a>
+      </div>
+    </header>
+    {% with msgs = get_flashed_messages(with_categories=true) %}
+      {% if msgs %}
+        <div class="flash-area">
+          {% for cat, m in msgs %}
+            {# 只有真词条才走取词：带参数拼好的整句（如「数据库位置：C:\…」）不在表里，
+               走一遍只会被记成运行期漏词，登记后变成僵尸词条 #}
+            <div class="flash flash-{{ cat }}">{{ tr(m) if term_known(m) else m }}</div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    {% endwith %}
+    <div class="content">
+      {% block content %}{% endblock %}
+    </div>
+  </div>
+</div>
+{% else %}
+  {% block fullpage %}{% endblock %}
+{% endif %}
+
+<!-- 作者信息弹窗：页脚版权与登录页入口共用；内容为作者身份信息，不随界面语言改写。 -->
+<div id="spms-author-modal" class="modal-mask" style="display:none" onclick="if(event.target===this)spmsCloseAuthor()">
+  <div class="modal" style="max-width:560px">
+    <div class="modal-head">
+      <span>{{ author.about_title }}</span>
+      <button type="button" class="modal-x" onclick="spmsCloseAuthor()" aria-label="Close">×</button>
+    </div>
+    <div class="modal-body">
+      <h3 style="margin:0 0 8px;font-size:18px">{{ author.name }} <span style="font-weight:400;color:var(--muted)">{{ author.handles }}</span></h3>
+      <h4 style="margin:14px 0 6px;font-size:14px">{{ author.contact_title }}</h4>
+      <div style="font-size:13px;line-height:1.9;word-break:break-all">
+        <div>Gitee: <a href="{{ author.gitee }}" target="_blank" rel="noopener noreferrer">{{ author.gitee }}</a></div>
+        <div>GitHub: <a href="{{ author.github }}" target="_blank" rel="noopener noreferrer">{{ author.github }}</a></div>
+        <div>Email: {% for mail in author.emails %}<a href="mailto:{{ mail }}">{{ mail }}</a>{% if not loop.last %} | {% endif %}{% endfor %}</div>
+        <div>QQ: {{ author.qq }}</div>
+      </div>
+      <h4 style="margin:14px 0 6px;font-size:14px">{{ author.copyright_title }}</h4>
+      <div style="font-size:13px;line-height:1.7">{{ author.copyright }}</div>
+      <h4 style="margin:14px 0 6px;font-size:14px">{{ author.license_title }}</h4>
+      <div style="font-size:13px;line-height:1.7">{{ author.license }}</div>
+    </div>
+  </div>
+</div>
+<script>
+window.spmsOpenAuthor = function(){
+  var el = document.getElementById('spms-author-modal');
+  if(el) el.style.display = 'flex';
+};
+window.spmsCloseAuthor = function(){
+  var el = document.getElementById('spms-author-modal');
+  if(el) el.style.display = 'none';
+};
+document.addEventListener('keydown', function(e){
+  if(e && (e.key === 'Escape' || e.keyCode === 27)) window.spmsCloseAuthor();
+});
+</script>
+<script src="{{ url_for('static', filename='js/app.js', v='20261130c') }}"></script>
+<script src="{{ url_for('static', filename='js/cond_rules.js', v='20261118a') }}"></script>
+<script src="{{ url_for('static', filename='js/datetime_picker.js', v='20261121c') }}"></script>
+<script>
+/* 顶栏语言切换：只改 lang 参数，保留当前页与其它查询参数（筛选条件不丢）。
+   服务端 before_request 会把 ?lang= 落成 会话+Cookie+账号档案，跳一次就永久生效。 */
+window.spmsSetLang = function(code){
+  try{
+    var u = new URL(window.location.href);
+    u.searchParams.set('lang', code);
+    window.location.href = u.toString();
+  }catch(e){
+    window.location.href = '?lang=' + encodeURIComponent(code);
+  }
+};
+</script>
+<script>
+/* 审批人选择器：默认收窄为「常用（本部门+最近用过的）」一屏内，
+   可输入姓名/部门过滤全部候选，也可勾选「显示全部」展开。
+   conf: {rootId, name, cands:[{id,display_name,department}], base:[常用id], def, ph} */
+window.initApproverPicker = function(conf){
+  function esc(s){ const d=document.createElement('div'); d.textContent=s==null?'':String(s); return d.innerHTML; }
+  var root = document.getElementById(conf.rootId);
+  if(!root) return null;
+  var cands = conf.cands || [];
+  var byId = {};
+  cands.forEach(function(c){ byId[c.id] = c; });
+  var pickerId = 'ap-picker-' + Math.random().toString(36).slice(2, 8);
+  var modalId = pickerId + '-modal';
+  root.innerHTML =
+    '<input class="f-input ap-display" readonly style="min-width:170px;cursor:pointer" placeholder="'+esc(conf.ph||TR('点击选择…'))+'" value="">'
+    + '<input type="hidden" class="ap-hidden" name="'+esc(conf.name)+'">';
+  var display = root.querySelector('.ap-display');
+  var hidden = root.querySelector('.ap-hidden');
+  // 弹窗HTML
+  var modal = document.createElement('div');
+  modal.className = 'modal-mask';
+  modal.id = modalId;
+  modal.style.display = 'none';
+  modal.onclick = function(e){ if(e.target===this) this.style.display='none'; };
+  modal.innerHTML =
+    '<div class="modal" style="width:360px">'
+    + '<div class="modal-head"><span>'+TR('选择人员')+'</span><button class="modal-x" onclick="document.getElementById(\''+modalId+'\').style.display=\'none\'">✕</button></div>'
+    + '<div class="modal-body">'
+    + '<input class="f-input ap-search" placeholder="'+TR('搜索姓名/部门…')+'" style="margin-bottom:10px">'
+    + '<div class="ap-list" style="max-height:260px;overflow-y:auto;border:1px solid #e4e3dd;border-radius:6px"></div>'
+    + '</div>'
+    + '</div>';
+  document.body.appendChild(modal);
+  var search = modal.querySelector('.ap-search');
+  var list = modal.querySelector('.ap-list');
+  function renderList(filter){
+    filter = (filter||'').trim().toLowerCase();
+    var h = '';
+    if(conf.allowBlank !== false){ h += '<div class="ap-item" data-id="" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid #f0f0f0">'+TR('不指定')+'</div>'; }
+    cands.forEach(function(c){
+      if(!filter || (c.display_name||'').toLowerCase().indexOf(filter)>=0 || (c.department||'').toLowerCase().indexOf(filter)>=0){
+        h += '<div class="ap-item" data-id="'+c.id+'" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid #f0f0f0">'
+          + esc(c.display_name) + ' <span style="color:#888;font-size:12px">'+esc(c.department||TR('未分部门'))+'</span>'
+          + '</div>';
+      }
+    });
+    list.innerHTML = h;
+    // 绑定点击事件
+    list.querySelectorAll('.ap-item').forEach(function(item){
+      item.onclick = function(){
+        var id = this.getAttribute('data-id');
+        setById(id);
+        modal.style.display = 'none';
+      };
+      item.onmouseover = function(){ this.style.background = '#f5f5f5'; };
+      item.onmouseout = function(){ this.style.background = ''; };
+    });
+  }
+  function setById(id){
+    if(!id || !byId[id]){ display.value=''; hidden.value=''; root.dataset.v=''; return; }
+    var c = byId[id];
+    display.value = c.display_name + '（' + (c.department||TR('未分部门')) + '）';
+    hidden.value = String(id);
+    root.dataset.v = String(id);
+  }
+  display.onclick = function(){
+    search.value = '';
+    renderList('');
+    modal.style.display = 'flex';
+    search.focus();
+  };
+  search.oninput = function(){ renderList(this.value); };
+  if(conf.def) setById(conf.def);
+  return {
+    get: function(){ return root.dataset.v || ''; },
+    set: function(id){ setById(id); },
+    show: function(flag){ root.style.display = flag ? '' : 'none'; },
+    root: root
+  };
+};
+</script>
+<script src="{{ url_for('static', filename='js/repairpick.js', v='20261107c') }}"></script>
+{% block scripts %}{% endblock %}
+<script>
+/* 审批人选择器：默认收窄为「常用（本部门+最近用过的）」一屏内，
+   可输入姓名/部门过滤全部候选，也可勾选「显示全部」展开。
+   conf: {rootId, name, cands:[{id,display_name,department}], base:[常用id], def, ph} */
+window.initApproverPicker = function(conf){
+  function esc(s){ const d=document.createElement('div'); d.textContent=s==null?'':String(s); return d.innerHTML; }
+  var root = document.getElementById(conf.rootId);
+  if(!root) return null;
+  var cands = conf.cands || [];
+  var byId = {};
+  cands.forEach(function(c){ byId[c.id] = c; });
+  var pickerId = 'ap-picker-' + Math.random().toString(36).slice(2, 8);
+  var modalId = pickerId + '-modal';
+  root.innerHTML =
+    '<input class="f-input ap-display" readonly style="min-width:170px;cursor:pointer" placeholder="'+esc(conf.ph||TR('点击选择…'))+'" value="">'
+    + '<input type="hidden" class="ap-hidden" name="'+esc(conf.name)+'">';
+  var display = root.querySelector('.ap-display');
+  var hidden = root.querySelector('.ap-hidden');
+  // 弹窗HTML
+  var modal = document.createElement('div');
+  modal.className = 'modal-mask';
+  modal.id = modalId;
+  modal.style.display = 'none';
+  modal.onclick = function(e){ if(e.target===this) this.style.display='none'; };
+  modal.innerHTML =
+    '<div class="modal" style="width:360px">'
+    + '<div class="modal-head"><span>'+TR('选择人员')+'</span><button class="modal-x" onclick="document.getElementById(\''+modalId+'\').style.display=\'none\'">✕</button></div>'
+    + '<div class="modal-body">'
+    + '<input class="f-input ap-search" placeholder="'+TR('搜索姓名/部门…')+'" style="margin-bottom:10px">'
+    + '<div class="ap-list" style="max-height:260px;overflow-y:auto;border:1px solid #e4e3dd;border-radius:6px"></div>'
+    + '</div>'
+    + '</div>';
+  document.body.appendChild(modal);
+  var search = modal.querySelector('.ap-search');
+  var list = modal.querySelector('.ap-list');
+  function renderList(filter){
+    filter = (filter||'').trim().toLowerCase();
+    var h = '';
+    if(conf.allowBlank !== false){ h += '<div class="ap-item" data-id="" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid #f0f0f0">'+TR('不指定')+'</div>'; }
+    cands.forEach(function(c){
+      if(!filter || (c.display_name||'').toLowerCase().indexOf(filter)>=0 || (c.department||'').toLowerCase().indexOf(filter)>=0){
+        h += '<div class="ap-item" data-id="'+c.id+'" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid #f0f0f0">'
+          + esc(c.display_name) + ' <span style="color:#888;font-size:12px">'+esc(c.department||TR('未分部门'))+'</span>'
+          + '</div>';
+      }
+    });
+    list.innerHTML = h;
+    // 绑定点击事件
+    list.querySelectorAll('.ap-item').forEach(function(item){
+      item.onclick = function(){
+        var id = this.getAttribute('data-id');
+        setById(id);
+        modal.style.display = 'none';
+      };
+      item.onmouseover = function(){ this.style.background = '#f5f5f5'; };
+      item.onmouseout = function(){ this.style.background = ''; };
+    });
+  }
+  function setById(id){
+    if(!id || !byId[id]){ display.value=''; hidden.value=''; root.dataset.v=''; return; }
+    var c = byId[id];
+    display.value = c.display_name + '（' + (c.department||TR('未分部门')) + '）';
+    hidden.value = String(id);
+    root.dataset.v = String(id);
+  }
+  display.onclick = function(){
+    search.value = '';
+    renderList('');
+    modal.style.display = 'flex';
+    search.focus();
+  };
+  search.oninput = function(){ renderList(this.value); };
+  if(conf.def) setById(conf.def);
+  return {
+    get: function(){ return root.dataset.v || ''; },
+    set: function(id){ setById(id); },
+    show: function(flag){ root.style.display = flag ? '' : 'none'; },
+    root: root
+  };
+};
+</script>
+<script>
+/* 导航待办动态提示：DOM加载完成后立即查询，每 60 秒轮询；新增待办时浏览器桌面通知 */
+(function(){
+  function start(){
+    var KEYS = ['approval', 'apply', 'inout', 'borrow', 'stocktake'];
+    /* 标签用服务端 tr() 直接落成字符串：TR() 只认当前页面的词条分片，
+       导航栏是每页都渲染的公共组件，用 TR() 会在某些页面漏译。 */
+    var LABELS = {approval: {{ tr('nav_approval')|tojson }}, apply: {{ tr('我的待办申请')|tojson }},
+                  inout: {{ tr('待执行申请')|tojson }}, borrow: {{ tr('ui.badge_borrow_open')|tojson }},
+                  stocktake: {{ tr('盘点审批')|tojson }}};
+    var NOTIF_T = {{ tr('您有新的待办：{label}')|tojson }};
+    var NOTIF_B = {{ tr('当前待处理 {n} 项，请登录系统处理')|tojson }};
+    /* 系统设置里的浏览器通知开关：关掉后既不申请授权，也不弹桌面通知。 */
+    var NOTIFY_BROWSER = {{ 'true' if notify_browser else 'false' }};
+    var prevTotal = -1;
+    function upd(){
+      fetch('/api/pending_counts', {headers:{'X-Requested-With':'XMLHttpRequest'}})
+        .then(function(r){ return r.json().catch(function(){ return null; }); })
+        .then(function(d){
+          if(!d || !d.ok || !d.counts) return;
+          var total = 0;
+          for(var i=0;i<KEYS.length;i++){
+            var k = KEYS[i];
+            var n = d.counts[k] || 0;
+            total += n;
+            var el = document.getElementById('badge-' + k);
+            if(!el) continue;
+            if(n > 0){ el.textContent = n > 99 ? '99+' : n; el.style.display = ''; }
+            else{ el.style.display = 'none'; }
+          }
+          if(NOTIFY_BROWSER && prevTotal >= 0 && total > prevTotal && 'Notification' in window && Notification.permission === 'granted'){
+            for(var i=0;i<KEYS.length;i++){
+              var k = KEYS[i], n = d.counts[k] || 0;
+              if(n > 0){
+                var t1 = NOTIF_T.replace('{label}', LABELS[k]);
+                var t2 = NOTIF_B.replace('{n}', n);
+                new Notification(t1, {body: t2});
+              }
+            }
+          }
+          prevTotal = total;
+        })
+        .catch(function(){});
+    }
+    if(NOTIFY_BROWSER && 'Notification' in window && Notification.permission === 'default'){
+      setTimeout(function(){ Notification.requestPermission(); }, 3000);
+    }
+    upd();
+    setInterval(upd, 60000);
+  }
+  if(document.readyState === 'loading'){
+    document.addEventListener('DOMContentLoaded', start);
+  } else {
+    start();
+  }
+})();
+/* 通用：AJAX 无刷新保存（settings / screen_config 等使用 form.ajax-form） */
+function smtToast(msg, kind){
+  /* kind 既可能是布尔（d.ok），也可能是类别字符串（'success' / 'danger'）。
+     以前写成 (ok ? ...)，传 'danger' 也是真值，于是「保存失败」一直是绿条。 */
+  var ok = (kind === undefined || kind === true || kind === 'success' || kind === 'info');
+  var area = document.querySelector('.flash-area');
+  if(!area){ area = document.createElement('div'); area.className = 'flash-area'; document.body.appendChild(area); }
+  if(ok){
+    /* 成功/普通提示只留一条：连点「保存」时不要堆成一列（截图里连点 7 次 = 7 条）。
+       新的直接顶掉旧的，旧的那条连计时器一起作废。 */
+    Array.prototype.forEach.call(area.querySelectorAll('.flash'), function(old){
+      if(old.classList.contains('flash-danger') || old.classList.contains('flash-warning')) return;
+      if(old._smtTimer){ clearTimeout(old._smtTimer); old._smtTimer = null; }
+      old.remove();
+    });
+  }else{
+    /* 同一条错误重复弹没有意义（业务里常常一个动作报两次），已经挂着就不再叠加 */
+    var dup = Array.prototype.filter.call(area.children, function(x){
+      return x.classList.contains('flash-danger') && x.textContent === msg;
+    })[0];
+    if(dup) return;
+  }
+  var el = document.createElement('div');
+  el.className = 'flash ' + (ok ? 'flash-success' : 'flash-danger');
+  el.textContent = msg;
+  area.appendChild(el);
+  smtAutoClose(el, ok ? 3000 : 0);
+}
+/* 提示条自动淡出：只让「成功/提示」自己消失（3 秒，够看清一行字）。
+   错误与警告一律常驻，点 × 才关 —— 导入结果这类带行号的长文本，3 秒根本读不完。 */
+function smtAutoClose(el, ms){
+  if(!el || el.dataset.ac) return;
+  el.dataset.ac = '1';
+  if(!el.title) el.title = '{{ tr('关闭') }}';
+  function hide(){
+    if(el._smtTimer){ clearTimeout(el._smtTimer); el._smtTimer = null; }
+    el.classList.add('flash-out');
+    setTimeout(function(){
+      el.remove();
+      var a = el.parentNode;
+      if(a && a.classList && a.classList.contains('flash-area') && !a.children.length) a.remove();
+    }, 380);
+  }
+  function arm(ms2){ clearTimeout(el._smtTimer); el._smtTimer = setTimeout(hide, ms2); }
+  if(ms > 0) arm(ms);
+  el.addEventListener('mouseenter', function(){ if(ms > 0) clearTimeout(el._smtTimer); });
+  el.addEventListener('mouseleave', function(){ if(ms > 0) arm(2200); });
+  el.addEventListener('click', function(){
+    /* 想把错误信息复制下来时，拖选文字不该把气泡关掉 */
+    var sel = window.getSelection && String(window.getSelection());
+    if(sel) return;
+    hide();
+  });
+}
+/* 服务端 flash（页面跳转后渲染出来的那种）同样按类别决定去留 */
+(function(){
+  function init(){
+    var area = document.querySelector('.flash-area');
+    if(!area) return;
+    var seen = {};
+    Array.prototype.forEach.call(area.querySelectorAll('.flash'), function(el){
+      var sticky = el.classList.contains('flash-danger') || el.classList.contains('flash-warning');
+      if(!sticky){
+        /* 同一条成功提示在重定向链上可能 flash 两次，只留一条，避免又堆成一列 */
+        var k = el.textContent;
+        if(seen[k]){ el.remove(); return; }
+        seen[k] = 1;
+      }
+      smtAutoClose(el, sticky ? 0 : 3000);
+    });
+  }
+  if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
+/* v1.4.2 定稿：LOGO 五步管线——拉对比挖图 → 提主体 → 定容器 → 显原色 → 按背景描边。
+   展开态与折叠态都走完整管线，不再有铭牌容器。
+   1) 拉对比挖图：flood fill 抠「连通到边缘的近白/近黑」像素，阈值略放宽把抗锯齿白边抠净；
+   2) 提主体：行投影找「下方细碎文字带」（占位字）自动裁掉；品牌字保留；
+   3) 定容器：主体宽高比决定容器宽度；折叠态 48px；
+   4) 显原色：主体颜色一律还原原图，不再 gamma 提亮改色；彩色只提饱和、保色相；
+   5) 配背景：深底用侧栏文字色给主体描边浮出，浅底原样（浅底本就看得清）。 */
+/* v1.4.4 通用 LOGO 管线：连通域驱动，不针对任何单一 LOGO 调参。
+   1) 背景自适应：四边采样取中位色判背景（白/黑/灰/深蓝/透明均可），flood fill 连通抠除；
+   2) 主体识别：连通域标记，主体 = 面积占绝对多数的域群（去噪点）；
+   3) 裁字：仅裁「主体下方分离的小连通域带」（占位字/附属字），纯文字 LOGO 不裁；
+   4) 定容器：主体宽高比决定容器宽度；折叠态固定 48px；
+   5) 显原色：彩色提饱和保色相（标准 HSL 公式），灰/黑主体原样；
+   6) 配背景：主体与侧栏对比不足时才描边，描边色用侧栏文字色（深底浅字/浅底深字自动配）。
+   任一步失败都回退原图，绝不显示残缺。开关 data-trim-text=0 时整条管线跳过、原样显示。 */
+function _spmsHexLuma(s){
+  s = String(s||'').trim().replace('#','');
+  if(s.length===3) s = s[0]+s[0]+s[1]+s[1]+s[2]+s[2];
+  if(!/^[0-9a-fA-F]{6}$/.test(s)) return null;
+  var r=parseInt(s.slice(0,2),16), g=parseInt(s.slice(2,4),16), b=parseInt(s.slice(4,6),16);
+  return 0.299*r + 0.587*g + 0.114*b;
+}
+function _spmsHexRgb(s){
+  s = String(s||'').trim().replace('#','');
+  if(s.length===3) s = s[0]+s[0]+s[1]+s[1]+s[2]+s[2];
+  if(!/^[0-9a-fA-F]{6}$/.test(s)) return [220,232,255];
+  return [parseInt(s.slice(0,2),16), parseInt(s.slice(2,4),16), parseInt(s.slice(4,6),16)];
+}
+/* 提饱和：标准 HSL→RGB 公式（v1.4.4 修复了旧版 hue() 通道映射错导致的色相旋转 120°：
+   绿色三角被转成红色）。保色相、保明度，灰/黑像素(dlt<0.05)不动。 */
+function _spmsBoostSat(px, factor){
+  for(var i=0;i<px.length;i+=4){
+    if(px[i+3] < 96) continue;
+    var r=px[i]/255, g=px[i+1]/255, b=px[i+2]/255;
+    var mx=Math.max(r,g,b), mn=Math.min(r,g,b), dlt=mx-mn;
+    if(dlt < 0.05) continue;
+    var L=(mx+mn)/2;
+    var sat = L>0.5 ? dlt/(2-mx-mn) : dlt/(mx+mn);
+    var ns = Math.min(1, sat*factor);
+    var a = ns*Math.min(L,1-L);
+    var hr = mx===r ? (g-b)/dlt+(g<b?6:0) : mx===g ? (b-r)/dlt+2 : (r-g)/dlt+4;
+    hr/=6;
+    function fh(n){ var k=(n+hr*12)%12; return L - a*Math.max(-1,Math.min(k-3,9-k,1)); }
+    px[i]   = Math.round(255*Math.max(0,Math.min(1,fh(0))));
+    px[i+1] = Math.round(255*Math.max(0,Math.min(1,fh(8))));
+    px[i+2] = Math.round(255*Math.max(0,Math.min(1,fh(4))));
+  }
+}
+/* 连通域标记（8邻接）：返回按面积降序的域数组 [{area,minX,maxX,minY,maxY}]。
+   这是「识别主体 vs 噪点 vs 下方文字带」的基础，取代旧版行投影的魔法数字。 */
+function _spmsComponents(px, W, H){
+  var label = new Int32Array(W*H);
+  for(var i=0;i<label.length;i++) label[i]=-1;
+  var comps=[], cid=0;
+  for(var p=0;p<W*H;p++){
+    if(px[p*4+3]<96 || label[p]>=0) continue;
+    var st=[p]; label[p]=cid;
+    var area=0, minX=W, maxX=-1, minY=H, maxY=-1;
+    while(st.length){
+      var q=st.pop(); area++;
+      var qx=q%W, qy=(q/W)|0;
+      if(qx<minX) minX=qx; if(qx>maxX) maxX=qx;
+      if(qy<minY) minY=qy; if(qy>maxY) maxY=qy;
+      for(var dy=-1;dy<=1;dy++) for(var dx=-1;dx<=1;dx++){
+        if(!dx && !dy) continue;
+        var nx=qx+dx, ny=qy+dy;
+        if(nx<0||nx>=W||ny<0||ny>=H) continue;
+        var n=ny*W+nx;
+        if(label[n]<0 && px[n*4+3]>=96){ label[n]=cid; st.push(n); }
+      }
+    }
+    comps.push({cid:cid, area:area, minX:minX, maxX:maxX, minY:minY, maxY:maxY});
+    cid++;
+  }
+  comps.sort(function(a,b){ return b.area-a.area; });
+  return {label:label, comps:comps};
+}
+/* 描边 v1.5.2：真正的高斯模糊光晕，取代 8 方向位移法。
+   v1.4.9 用 8 个方向各偏移 radius 画一次「软光晕」，但那其实是 8 份硬边副本，
+   没有真实模糊——LOGO 缩到 40px 显示时，8 份错位副本叠成网点状噪点。
+   新版用 canvas 原生 shadowBlur 做连续高斯渐隐：把主体剪影画到画布外，
+   靠 shadowOffset 把「只有阴影、没有源图」的光晕移回画布，再叠回原色主体。
+   描边色取侧栏文字色，深浅主题自适应。 */
+function _spmsOutline(clean, strokeHex, radius){
+  var W=clean.width, H=clean.height;
+  var pad=radius*3+2;
+  var out=document.createElement('canvas'); out.width=W+pad*2; out.height=H+pad*2;
+  var g=out.getContext('2d');
+  var col=_spmsHexRgb(strokeHex);
+  var rgba='rgba('+col[0]+','+col[1]+','+col[2]+',';
+  // 1) 生成主体剪影：原图叠 source-in 填纯描边色，保留 alpha 轮廓
+  var sil=document.createElement('canvas'); sil.width=out.width; sil.height=out.height;
+  var sg=sil.getContext('2d');
+  sg.drawImage(clean, pad, pad);
+  sg.globalCompositeOperation='source-in';
+  sg.fillStyle=rgba+'1)';
+  sg.fillRect(0,0,sil.width,sil.height);
+  // 2) 画布外的源图 + shadowOffset 移回 → 画布上只留柔和光晕，无硬边副本。
+  //    两层不同模糊半径叠加：外层铺开、内层紧实，边缘连续渐隐不出现网点。
+  var ox=sil.width;
+  g.shadowColor=rgba+'1)';
+  g.shadowOffsetX=ox; g.shadowOffsetY=0;
+  // 外层淡而散、内层紧实；半径收窄避免光晕过宽把主体细节（如 BMW 字母）糊掉
+  g.globalAlpha=0.75;
+  g.shadowBlur=radius*1.3;
+  g.drawImage(sil, -ox, 0);
+  g.globalAlpha=1;
+  g.shadowBlur=radius*0.6;
+  g.drawImage(sil, -ox, 0);
+  g.shadowColor='transparent'; g.shadowBlur=0; g.shadowOffsetX=0; g.shadowOffsetY=0;
+  // 3) 叠回原始主体（原色不变）
+  g.drawImage(clean, pad, pad);
+  return out;
+}
+/* 第5+6步：显原色 + 按对比度自动描边。
+   主体颜色完全保留原图（不再 gamma 提亮），彩色只提饱和；
+   仅当主体平均亮度与侧栏背景亮度差 <72（看不清）时才描边，
+   描边色 = 侧栏文字色（深浅主题自动配），对比已足够则不描（描了反而显脏）。 */
+/* v1.4.6：按「主体属性」而非单一平均亮度做适配。
+   问题背景：白底 LOGO 在浅色侧栏上好看，在深色侧栏上出现白块——
+   根因是 LOGO 自带的白描边/白底块，加上旧的描边阈值(72)过宽把本已够亮的主体也描了浅边。
+   新口径：
+   1) 深色主体 + 白描边 → 把近白像素染成侧栏色，浅底融入、深底不再刺眼；
+   2) 浅色主体（白苹果等）→ 近白像素是主体本身，绝不染掉；
+   3) 只有主体与底色亮度真正接近(<30)才描边，避免误描白边。 */
+function adaptBrandLogoLuma(img){
+  var clean = img && img._spmsClean;
+  if(!clean) return;
+  var cs = getComputedStyle(document.documentElement);
+  var bgL = _spmsHexLuma(cs.getPropertyValue('--sidebar-top'));
+  var bgHex = cs.getPropertyValue('--sidebar-top').trim() || '#0e1b2e';
+  var fgHex = cs.getPropertyValue('--sidebar-text').trim() || '#dce8ff';
+  if(bgL===null) return;
+  var sideRgb=_spmsHexRgb(bgHex), bgRgb=sideRgb;
+  var W=clean.width, H=clean.height;
+  var c=document.createElement('canvas'); c.width=W; c.height=H;
+  var g=c.getContext('2d'); g.drawImage(clean,0,0);
+  var d=g.getImageData(0,0,W,H), p=d.data;
+  /* v1.4.7 深底软边去杂点（只在深色侧栏执行）：
+     白底 LOGO 的抗锯齿边缘是「浅灰/浅蓝」像素，浅底上融入背景看不见，
+     深底上就变成一圈灰白杂点。按「像素有多白」降透明度——不改 RGB，
+     蓝色/黑色主体原样保留；浅色侧栏完全跳过，避免把 LOGO 洗淡。
+     不依赖原图背景色，透明底/白底/灰底 LOGO 一视同仁。 */
+  var solid0=0, dark0=0;
+  for(var i=0;i<p.length;i+=4){
+    if(p[i+3]<200) continue;
+    solid0++;
+    if(0.299*p[i]+0.587*p[i+1]+0.114*p[i+2] < 128) dark0++;
+  }
+  /* v1.5.3 彩色主体保护：蓝色/多色 LOGO（企业椭圆标、宝马标等）在深色侧栏下
+     被「剥白底 + 染色 + 描边」链条误伤——白色图案当背景剥、主体套光晕发糊、
+     提饱和后高光偏粉。这类 LOGO 的白色是「图案本身」不是背景，深浅主题统一走
+     轻量路径（仅提饱和，与原图一致），保持清晰。
+     只有「白底 + 深色单色」LOGO（如 alsa 文字标）才继续走完整深底链。
+     判定：主体像素（排除近白/透明）中「色度 >25%」的彩色像素占比 >12% 即为彩色 LOGO。 */
+  var colorPix=0, subjPix=0;
+  for(var i=0;i<p.length;i+=4){
+    var ca=p[i+3];
+    if(ca<96 || ca===128) continue;
+    if(p[i]>222 && p[i+1]>222 && p[i+2]>222) continue; // 近白（含白色图案）不计入
+    var cmx=Math.max(p[i],p[i+1],p[i+2]), cmn=Math.min(p[i],p[i+1],p[i+2]);
+    subjPix++;
+    if(cmx>40 && (cmx-cmn)/cmx > 0.25) colorPix++;
+  }
+  var colorful = subjPix > 30 && colorPix/subjPix > 0.12;
+  if(colorful) bgL = 200; // 强制走「浅色」分支：跳过所有深底专属清理/染色/描边
+  /* v1.5.1 白色主体保护：区分「外围白底」与「图案内白色」。
+     旧版把所有浅灰低饱和像素一律当白底剥掉——宝马标白扇区、白苹果等
+     「白色本身就是主体」的 LOGO 会被整块剥掉，深色主题下只剩半边、看不清。
+     判定法：从画布四边 flood-fill，只把「与边缘连通」的浅色像素标为白底；
+     被深色主体包围、不与边缘相通的白色（白扇区）判为主体，保留原色。 */
+  var outsideWhite = new Uint8Array(W*H);
+  (function(){
+    function bgWhite(q){
+      var i=q*4;
+      if(p[i+3]<8) return false;
+      var mn=Math.min(p[i],p[i+1],p[i+2]), mx=Math.max(p[i],p[i+1],p[i+2]);
+      return mn>140 && (mx-mn)<45;
+    }
+    var st=[];
+    for(var x=0;x<W;x++){
+      var t=x, b=(H-1)*W+x;
+      if(bgWhite(t)){outsideWhite[t]=1;st.push(t);}
+      if(bgWhite(b)){outsideWhite[b]=1;st.push(b);}
+    }
+    for(var y=0;y<H;y++){
+      var l=y*W, r=y*W+(W-1);
+      if(bgWhite(l)){outsideWhite[l]=1;st.push(l);}
+      if(bgWhite(r)){outsideWhite[r]=1;st.push(r);}
+    }
+    while(st.length){
+      var q=st.pop(), qx=q%W, qy=(q/W)|0;
+      for(var dy=-1;dy<=1;dy++) for(var dx=-1;dx<=1;dx++){
+        if(!dx && !dy) continue;
+        var nx=qx+dx, ny=qy+dy;
+        if(nx<0||nx>=W||ny<0||ny>=H) continue;
+        var nb=ny*W+nx;
+        if(!outsideWhite[nb] && bgWhite(nb)){outsideWhite[nb]=1;st.push(nb);}
+      }
+    }
+  })();
+  /* v1.4.9 柔和去边：旧版按 min(RGB) 把每个边缘像素降成「中间透明度」，
+     深底上就是一圈灰白散点/颗粒。改为：凡「浅灰低饱和」（白底抗锯齿残留，
+     无论 alpha 是 255 还是半透明）一律彻底透明——不留任何中间 alpha。
+     v1.5.1：仅对外围白底生效，图案内白色主体（宝马白扇区）跳过。 */
+  if(bgL < 120 && solid0 && dark0/solid0 > 0.15){
+    for(var i=0;i<p.length;i+=4){
+      if(p[i+3]<8) continue;
+      if(!outsideWhite[i/4]) continue;
+      var mn=Math.min(p[i],p[i+1],p[i+2]), mx=Math.max(p[i],p[i+1],p[i+2]);
+      if(mn>140 && (mx-mn)<45) p[i+3]=0;
+    }
+  }
+  /* v1.4.7 孤立小亮点清理：软边后仍可能剩几个不与主体相连的亮斑，
+     深底上就是「杂点」。仅清除面积<=6 且四周不挨着主体的亮斑；
+     与主体相连的亮点（图标自带高光/细节）一律保留。 */
+  if(bgL < 120){
+    var bright=new Uint8Array(W*H), seen=new Uint8Array(W*H);
+    for(var q=0;q<W*H;q++){
+      var qi=q*4;
+      if(p[qi+3]<96) continue;
+      if(Math.min(p[qi],p[qi+1],p[qi+2])>140 && 0.299*p[qi]+0.587*p[qi+1]+0.114*p[qi+2]>170) bright[q]=1;
+    }
+    for(var q=0;q<W*H;q++){
+      if(!bright[q] || seen[q]) continue;
+      var comp=[], st=[q], touches=false;
+      seen[q]=1;
+      while(st.length){
+        var cur=st.pop(), x=cur%W, y=(cur/W)|0;
+        comp.push(cur);
+        for(var dy=-1;dy<=1;dy++) for(var dx=-1;dx<=1;dx++){
+          if(!dx && !dy) continue;
+          var nx=x+dx, ny=y+dy;
+          if(nx<0||nx>=W||ny<0||ny>=H) continue;
+          var nb=ny*W+nx;
+          if(!bright[nb] && p[nb*4+3]>=96) touches=true;
+          else if(bright[nb] && !seen[nb]){ seen[nb]=1; st.push(nb); }
+        }
+      }
+      if(comp.length<=6 && !touches){
+        for(var z=0;z<comp.length;z++) p[comp[z]*4+3]=0;
+      }
+    }
+  }
+  function isNearWhite(i){ return p[i]>222 && p[i+1]>222 && p[i+2]>222; }
+  // 第1遍：统计主体属性（排除哨兵/透明/近白）
+  var sum=0, sr=0, sg=0, sb=0, n=0, dark=0, light=0;
+  for(var i=0;i<p.length;i+=4){
+    var a=p[i+3];
+    if(a<96 || a===128) continue;
+    if(isNearWhite(i)){ light++; continue; }
+    var L=0.299*p[i]+0.587*p[i+1]+0.114*p[i+2];
+    if(L<128) dark++;
+    sum+=L; sr+=p[i]; sg+=p[i+1]; sb+=p[i+2]; n++;
+  }
+  var subjL = n ? sum/n : 0;
+  var darkRatio = n ? dark/n : 0;
+  var lightRatio = (n+light) ? light/(n+light) : 0;
+  var tintWhite = !colorful && darkRatio > 0.20 && lightRatio > 0.02;
+  // 第2遍：内部白底哨兵直接透明（染色会留方块、换背景又露馅）；
+  // 深色主体的白描边按判定染侧栏色，避免深底白块。
+  for(var i=0;i<p.length;i+=4){
+    var a=p[i+3];
+    if(a===128){ p[i+3]=0; }
+    // v1.5.1：只染与边缘连通的外围白底；被主体包围的白色扇区保留原色
+    else if(a>=200 && tintWhite && isNearWhite(i) && outsideWhite[i/4]){
+      p[i]=sideRgb[0]; p[i+1]=sideRgb[1]; p[i+2]=sideRgb[2];
+    }
+  }
+  _spmsBoostSat(p, 1.22);
+  g.putImageData(d,0,0);
+  /* 描边判定：主体明显比底色暗且差距不大（黑对深绿）→ 看不清要描；
+     或主体平均色与底色几乎相同（白对白/黑对黑）→ 必须描；
+     蓝对深绿这类「亮度接近但色相不同」的情况不描，避免浅色描边显脏。 */
+  var cdist = n ? Math.sqrt(Math.pow(sr/n-bgRgb[0],2)+Math.pow(sg/n-bgRgb[1],2)+Math.pow(sb/n-bgRgb[2],2)) : 999;
+  var needOutline = colorful ? false : ((bgL < 120 && subjL < 45 && bgL-subjL < 70) || cdist < 40);
+  img.setAttribute('data-outline', needOutline ? '1' : '0');
+  var next;
+  if(needOutline){
+    var radius = Math.max(2, Math.round(H/40*1.5));
+    next = _spmsOutline(c, fgHex, radius).toDataURL('image/png');
+  }else{
+    next = c.toDataURL('image/png');
+  }
+  if(img.src !== next) img.src = next;
+  img.setAttribute('data-luma-done','1');
+}
+function fitBrandLogo(img){
+  if(!img || !img.naturalWidth) return;
+  var mark = img.parentNode;
+  if(!mark || !mark.classList || !mark.classList.contains('brand-mark')) return;
+  /* v1.4.8：LOGO 区域长宽限死——不再按图片宽高比动态伸缩（换图会跳动/撑破）。
+     展开态固定 = 高 logo_height、宽 logo_height*1.5；折叠态固定 48×48。
+     由 CSS 统一控制，这里清掉历史写入的内联宽度即可，图片 object-fit:contain 等比居中。 */
+  function setBox(){
+    mark.style.width = '';
+  }
+  var doTrim = img.getAttribute('data-trim-text') !== '0';
+  /* v1.4.6 开关语义（用户定稿）：
+     不勾 = 显示原图，只统一显示尺寸（LOG0 高度/容器宽度限制），绝不抠背景、不裁字、不改色。
+     勾   = 智能处理：自适应抠背景 → 识别主体轮廓 → 裁掉下方小字 → 按侧栏底色适配突出主体。 */
+  if(!doTrim){
+    /* v1.5.0：不勾=原图白底，加圆角标记让深色侧栏上不显生硬直角 */
+    img.setAttribute('data-raw','1');
+    img._spmsClean = null;
+    img.removeAttribute('data-luma-done');
+    img.removeAttribute('data-cut-top');
+    if(!img.getAttribute('data-orig-src')) img.setAttribute('data-orig-src', img.src);
+    img.setAttribute('data-fit-done','1');
+    var orig = img.getAttribute('data-orig-src');
+    if(orig && img.src !== orig) img.src = orig;
+    setBox(img.naturalWidth/img.naturalHeight);
+    return;
+  }
+  if(img.getAttribute('data-fit-done') === '1'){
+    if(img._spmsClean) setBox(img._spmsClean.width/img._spmsClean.height);
+    if(img.getAttribute('data-luma-done') !== '1') adaptBrandLogoLuma(img);
+    return;
+  }
+  img.removeAttribute('data-raw'); /* v1.5.0：智能处理走透明背景，不加圆角 */
+  setBox(img.naturalWidth/img.naturalHeight);
+  if(!img.getAttribute('data-orig-src')) img.setAttribute('data-orig-src', img.src);
+  img.setAttribute('data-fit-done','1');
+  img.removeAttribute('data-luma-done');
+  try{
+    var W=img.naturalWidth, H=img.naturalHeight;
+    var c=document.createElement('canvas'); c.width=W; c.height=H;
+    var g=c.getContext('2d'); g.clearRect(0,0,W,H); g.drawImage(img,0,0);
+    var d=g.getImageData(0,0,W,H), px=d.data;
+    /* 第1步：背景自适应。四边采样取中位色、校验一致性；一致的纯色底才 flood fill 抠除。
+       白/黑/灰/深蓝底都能处理；彩色渐变底（四边不一致）不动，保守保原图；
+       边缘大多透明（PNG）无需抠。彻底告别写死的 >248/<12 阈值。 */
+    var edge=[], stepX=Math.max(1,(W/24)|0), stepY=Math.max(1,(H/24)|0);
+    function samp(x,y){ var i=(y*W+x)*4; if(px[i+3]>200) edge.push([px[i],px[i+1],px[i+2]]); }
+    for(var x=0;x<W;x+=stepX){ samp(x,0); samp(x,H-1); }
+    for(var y=0;y<H;y+=stepY){ samp(0,y); samp(W-1,y); }
+    var bg=null, bgUniform=false;
+    if(edge.length>=8){
+      var mr=[],mg=[],mb=[];
+      for(var i=0;i<edge.length;i++){ mr.push(edge[i][0]); mg.push(edge[i][1]); mb.push(edge[i][2]); }
+      mr.sort(function(a,b){return a-b;}); mg.sort(function(a,b){return a-b;}); mb.sort(function(a,b){return a-b;});
+      var mid=mr.length>>1; bg=[mr[mid],mg[mid],mb[mid]];
+      var near=0;
+      for(var i=0;i<edge.length;i++){
+        var dist=Math.abs(edge[i][0]-bg[0])+Math.abs(edge[i][1]-bg[1])+Math.abs(edge[i][2]-bg[2]);
+        if(dist<70) near++;
+      }
+      bgUniform = near/edge.length > 0.8;
+    }
+    if(bg && bgUniform){
+      var seen=new Uint8Array(W*H), stack=[];
+      function isBg(i){
+        if(px[i+3]<96) return false;
+        return Math.abs(px[i]-bg[0])+Math.abs(px[i+1]-bg[1])+Math.abs(px[i+2]-bg[2]) < 66;
+      }
+      function push(p){ if(seen[p]||!isBg(p*4)) return; seen[p]=1; stack.push(p); }
+      for(var x=0;x<W;x++){ push(x); push((H-1)*W+x); }
+      for(var y=0;y<H;y++){ push(y*W); push(y*W+W-1); }
+      while(stack.length){
+        var p=stack.pop(); px[p*4+3]=0;
+        var cx=p%W, cy=(p/W)|0;
+        if(cx>0) push(p-1);
+        if(cx<W-1) push(p+1);
+        if(cy>0) push(p-W);
+        if(cy<H-1) push(p+W);
+      }
+      g.putImageData(d,0,0);
+      /* v1.4.7：记录原图背景色。软边去杂点只在「深色侧栏」时做——
+         浅色侧栏上白底抗锯齿边本来就融入背景，强行降透明度反而把 LOGO 洗淡。 */
+      img._spmsBg = bg;
+    }else{
+      img._spmsBg = null;
+    }
+    /* 第2步：连通域分析。主体 = 面积占绝对多数的域群。
+       噪点（抠背景残留的单像素）自动忽略，不影响主体识别。 */
+    var cc = _spmsComponents(px, W, H);
+    var comps = cc.comps, label = cc.label;
+    /* 第3步：裁字——仅裁「主体下方、与主体分离、面积小」的连通域带。
+       纯文字 LOGO（各字母域面积相近、无占绝对多数的主体）不裁，保护品牌名。
+       保险：裁完主体必须保留 >40% 图高，防止误切。 */
+    if(doTrim && comps.length>=2){
+      var main=comps[0], total=0;
+      for(var i=0;i<comps.length;i++) total+=comps[i].area;
+      var mainRatio = main.area/total;
+      if(mainRatio>0.45){
+        var below=[];
+        for(var i=1;i<comps.length;i++){
+          var cm=comps[i];
+          if(cm.area < main.area*0.25 && cm.minY > main.maxY+2) below.push(cm);
+        }
+        if(below.length){
+          var byMin=1e9, byMax=0, byArea=0;
+          for(var i=0;i<below.length;i++){
+            if(below[i].minY<byMin) byMin=below[i].minY;
+            if(below[i].maxY>byMax) byMax=below[i].maxY;
+            byArea+=below[i].area;
+          }
+          var bandH=byMax-byMin+1;
+          if(bandH < H*0.32 && byArea < main.area*0.6 && byMin>main.maxY && byMin-1 > H*0.4){
+            var splitY=byMin-1;
+            img.setAttribute('data-cut-top', String(splitY));
+            for(var i=0;i<W*H;i++){
+              if(label[i]>=0 && ((i/W)|0)>=splitY) px[i*4+3]=0;
+            }
+            g.putImageData(d,0,0);
+          }
+        }
+      }
+    }
+    /* 第3.5步（v1.4.5）：内部白底处理。
+       抠完外部背景后，仍有「被主体包围、与背景同色的小孔洞」——典型是描边字的白心。
+       这些白心在深色侧栏上就是刺眼的白底块。把它们标记为 alpha=128（半透明哨兵），
+       由 adaptBrandLogoLuma 按当前侧栏色染成背景色（视觉=透明，字形完整保留），
+       切主题时自动重染。大孔洞（图形内部高光，如球/三角的反光）保留不动。 */
+    if(bg && bgUniform){
+      var mainArea=0;
+      for(var q=0;q<W*H;q++) if(px[q*4+3]>=96) mainArea++;
+      var holeLim=Math.max(10, mainArea*0.03);
+      var hseen=new Uint8Array(W*H), hst=[];
+      function holeNear(i){
+        if(px[i*4+3]<96) return false;
+        return Math.abs(px[i]-bg[0])+Math.abs(px[i+1]-bg[1])+Math.abs(px[i+2]-bg[2]) < 60;
+      }
+      for(var p=0;p<W*H;p++){
+        if(hseen[p] || !holeNear(p*4)) continue;
+        var hs=[p], ha=0; hseen[p]=1;
+        while(hs.length){
+          var hp=hs.pop(); ha++;
+          var hx=hp%W, hy=(hp/W)|0;
+          for(var ddy=-1;ddy<=1;ddy++) for(var ddx=-1;ddx<=1;ddx++){
+            if(!ddx && !ddy) continue;
+            var hnx=hx+ddx, hny=hy+ddy;
+            if(hnx<0||hnx>=W||hny<0||hny>=H) continue;
+            var hn=hny*W+hnx;
+            if(!hseen[hn] && holeNear(hn*4)){ hseen[hn]=1; hs.push(hn); }
+          }
+        }
+        if(ha<=holeLim && ha>=2){
+          // 重新遍历这个孔洞（用 hseen 无法区分域，改用从种子再 flood 一次并标记 alpha=128）
+          var hs2=[p], hs2seen=new Uint8Array(W*H);
+          while(hs2.length){
+            var hp2=hs2.pop();
+            if(hs2seen[hp2]) continue;
+            hs2seen[hp2]=1; px[hp2*4+3]=128;
+            var hx2=hp2%W, hy2=(hp2/W)|0;
+            for(var e1=-1;e1<=1;e1++) for(var e2=-1;e2<=1;e2++){
+              if(!e1 && !e2) continue;
+              var ex=hx2+e1, ey=hy2+e2;
+              if(ex<0||ex>=W||ey<0||ey>=H) continue;
+              var en=ey*W+ex;
+              if(!hs2seen[en] && px[en*4+3]>=96 &&
+                 Math.abs(px[en*4]-bg[0])+Math.abs(px[en*4+1]-bg[1])+Math.abs(px[en*4+2]-bg[2]) < 60) hs2.push(en);
+            }
+          }
+        }
+      }
+      g.putImageData(d,0,0);
+    }
+    /* 第4步：裁到非透明内容边界，定容器。 */
+    var minX=W, minY=H, maxX=-1, maxY=-1;
+    for(var yy=0; yy<H; yy++){
+      for(var xx=0; xx<W; xx++){
+        if(px[(yy*W+xx)*4+3]>=96){
+          if(xx<minX) minX=xx; if(xx>maxX) maxX=xx;
+          if(yy<minY) minY=yy; if(yy>maxY) maxY=yy;
+        }
+      }
+    }
+    var clean=document.createElement('canvas');
+    if(maxX>=0 && (maxX>minX || maxY>minY)){
+      clean.width=Math.max(1,maxX-minX+1); clean.height=Math.max(1,maxY-minY+1);
+      clean.getContext('2d').drawImage(c, minX,minY,clean.width,clean.height, 0,0,clean.width,clean.height);
+    }else{
+      clean.width=W; clean.height=H;
+      clean.getContext('2d').drawImage(c,0,0);
+    }
+    img._spmsClean = clean;
+    setBox(clean.width/clean.height);
+    img.src = clean.toDataURL('image/png');
+    adaptBrandLogoLuma(img);
+  }catch(e){ /* 抠图失败就保持原图，不影响显示 */ }
+}
+/* 初始渲染的 LOGO（服务端输出）也走一遍自适应，且图片可能晚于脚本加载完成 */
+(function(){
+  function bind(){
+    var img = document.querySelector('.brand-logo');
+    if(!img || !img.src) return;
+    img.addEventListener('load', function(){ fitBrandLogo(img); });
+    if(img.complete && img.naturalWidth) fitBrandLogo(img);
+  }
+  if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind); else bind();
+})();
+/* persist=true 只在「保存成功」的响应里传：设置页输入框实时预览调用时不传，
+   否则管理员只是试着改一下宽度，本机个人宽度 Cookie 就被清掉了。 */
+function applyTheme(t, nav, persist, brand){
+  var s = document.documentElement.style;
+  if(t){
+    if(t.primary) s.setProperty('--primary', t.primary);
+    if(t.primary_d) s.setProperty('--primary-d', t.primary_d);
+    if(t.bg) s.setProperty('--bg', t.bg);
+    if(t.sidebar_text){
+      s.setProperty('--sidebar-text', t.sidebar_text);
+      // v1.3.6：品牌字色「跟随」时，每次主题变化都要重新写入当前侧栏文字色。
+      // 原来写成「变量不存在才补」，第一次写入后 value 非空，换风格就不会再更新，
+      // 于是切到典雅紫时标题仍是上一个风格的浅色。用 data-brand-follow 标记区分
+      // 「跟随」与管理员显式配置的固定字色，后者保持不动。
+      var follow = document.documentElement.getAttribute('data-brand-follow') !== '0';
+      if(follow){
+        s.setProperty('--brand-title-fg', t.sidebar_text);
+        s.setProperty('--brand-sub-fg', t.sidebar_text);
+      }
+    }
+  }
+  if(nav){
+    if(nav.sidebar_top) s.setProperty('--sidebar-top', nav.sidebar_top);
+    if(nav.sidebar_bottom) s.setProperty('--sidebar-bottom', nav.sidebar_bottom);
+    if(nav.font_family !== undefined){
+      if(nav.font_family) s.setProperty('--nav-font-family', nav.font_family);
+      else s.removeProperty('--nav-font-family');
+    }
+    if(nav.font_size) s.setProperty('--nav-font-size', nav.font_size + 'px');
+    if(nav.icon_size) s.setProperty('--nav-icon-size', nav.icon_size + 'px');
+    if(nav.item_padding) s.setProperty('--nav-item-padding', nav.item_padding + 'px');
+    if(nav.item_radius !== undefined) s.setProperty('--nav-item-radius', nav.item_radius + 'px');
+    if(nav.menu_width){
+      var mw = Math.max(160, Math.min(420, parseInt(nav.menu_width, 10) || 240));
+      s.setProperty('--sidebar-width', mw + 'px');
+      window._spmsDefaultSidebarWidth = mw;
+      // 只有真正保存成功才清个人宽度 Cookie；实时预览不清，避免误伤本机偏好。
+      if(persist){
+        try{ document.cookie = 'spms_sidebar_width=;path=/;max-age=0;samesite=lax'; }catch(e){}
+      }
+    }
+  }
+  /* v1.3.4：品牌区字号/字色/字体以前只在服务端渲染时写死，
+     保存成功后的 AJAX 回调和设置页实时预览都不更新 DOM，
+     于是「改了标题字号/字色看起来没变」。这里补上即时应用：
+     字色写 CSS 变量（避免被样式表里的 !important 覆盖），字体/字号/文案直接改 DOM。 */
+  if(brand){
+    var b = document.querySelector('.brand');
+    var bn = document.querySelector('.brand-name');
+    var bs = document.querySelector('.brand-sub');
+    /* v1.3.6：LOGO 图片即时生效。保存成功后回执里的 brand.logo_file 是新文件名，
+       以前 applyTheme 不改 <img> 的 src，浏览器继续显示页面加载时的旧图，
+       用户看到「上传保存了却还是旧图标」，必须手动刷新才更新。
+       这里切到新 src 并加时间戳破 media 路由的 3600s 缓存；移除时恢复齿轮图标。 */
+    // v1.4.0：裁字开关变化要重跑管线——从 data-orig-src 恢复原图再处理。
+    // 必须放在 logo_file 块之前：换图时下面会重置 orig-src，避免这里用错图。
+    /* v1.5.5：LOGO 外框形状/效果实时切换——只改属性，
+       裁切/投影由 CSS 按 data-shape / data-effect 渲染，不重跑抠图管线。 */
+    if(brand.logo_shape !== undefined || brand.logo_effect !== undefined){
+      var frameLogo = document.querySelector('.brand-logo');
+      if(frameLogo){
+        var frameMark = frameLogo.closest('.brand-mark');
+        if(brand.logo_shape !== undefined){
+          var wantShape = ['rect','circle','ellipse'].indexOf(brand.logo_shape) >= 0 ? brand.logo_shape : 'rect';
+          frameLogo.setAttribute('data-shape', wantShape);
+          if(frameMark) frameMark.setAttribute('data-shape', wantShape);
+        }
+        if(brand.logo_effect !== undefined){
+          var wantEffect = (brand.logo_effect === 'shadow') ? 'shadow' : 'flat';
+          frameLogo.setAttribute('data-effect', wantEffect);
+          if(frameMark) frameMark.setAttribute('data-effect', wantEffect);
+        }
+        if(brand.logo_precut !== undefined){
+          var wantPre = brand.logo_precut ? '1' : '0';
+          frameLogo.setAttribute('data-precut', wantPre);
+          if(frameMark) frameMark.setAttribute('data-precut', wantPre);
+        }
+      }
+    }
+    if(brand.logo_trim_text !== undefined){
+      var trimLogo = document.querySelector('.brand-logo');
+      if(trimLogo){
+        var wantTrim = brand.logo_trim_text ? '1' : '0';
+        if(trimLogo.getAttribute('data-trim-text') !== wantTrim){
+          trimLogo.setAttribute('data-trim-text', wantTrim);
+          var orig = trimLogo.getAttribute('data-orig-src');
+          trimLogo.removeAttribute('data-fit-done');
+          trimLogo.removeAttribute('data-luma-done');
+          trimLogo._spmsClean = null;
+          if(orig){
+            trimLogo.onload = function(){ fitBrandLogo(trimLogo); };
+            trimLogo.src = orig;
+          }
+        }
+      }
+    }
+    if(brand.logo_file !== undefined){
+      var logo = document.querySelector('.brand-logo');
+      var gear = document.querySelector('.brand-icon');
+      if(logo){
+        if(brand.logo_file){
+          var u = '/media/' + encodeURIComponent(brand.logo_file);
+          // 文件名没变但内容被覆盖时也要破缓存：每次保存都换时间戳。
+          var stamp = Date.now();
+          if(logo.getAttribute('src') !== u || logo.getAttribute('data-stamp') !== String(stamp)){
+            // v1.3.7：换图必须清除抠图标记，否则 fitBrandLogo 会跳过处理，
+            // 新上传的白底 LOGO 又会以「白方块」原样显示。
+            // v1.4.0：连干净画布缓存一起清，否则亮度适配仍用上一张图的像素。
+            logo.removeAttribute('data-fit-done');
+            logo.removeAttribute('data-luma-done');
+            logo.removeAttribute('data-orig-src');
+            logo._spmsClean = null;
+            logo.src = u + '?v=' + stamp;
+            logo.setAttribute('data-stamp', String(stamp));
+          }
+          logo.style.display = '';
+          if(logo.getAttribute('data-logo-file') !== brand.logo_file){
+            logo.setAttribute('data-logo-file', brand.logo_file);
+          }
+          // 新 src 触发 load 后再算尺寸/底色；已缓存的图片 load 可能不触发，补一次延时调用。
+          logo.onload = function(){ fitBrandLogo(logo); };
+          setTimeout(function(){ fitBrandLogo(logo); }, 250);
+          if(gear) gear.style.display = 'none';
+        }else{
+          logo.style.display = 'none';
+          logo.removeAttribute('src');
+          logo.removeAttribute('data-logo-file');
+          if(gear) gear.style.display = '';
+        }
+      }
+      var mark = document.querySelector('.brand-mark');
+      if(mark && brand.logo_height){
+        mark.style.setProperty('--logo-h', Number(brand.logo_height) + 'px');
+        setTimeout(function(){ fitBrandLogo(logo); }, 260);
+      }
+    }
+    if(b){
+      if(brand.font_family) b.style.fontFamily = brand.font_family;
+      else b.style.fontFamily = '';
+    }
+    if(bn){
+      if(brand.title !== undefined && brand.title !== null) bn.textContent = brand.title;
+      if(brand.title_size) bn.style.fontSize = Number(brand.title_size) + 'px';
+      if(brand.title_color){
+        s.setProperty('--brand-title-fg', brand.title_color);
+        document.documentElement.setAttribute('data-brand-follow','0');
+      }else{
+        s.removeProperty('--brand-title-fg');
+        document.documentElement.setAttribute('data-brand-follow','1');
+        // 跟随模式下，清掉后立刻回填当前侧栏文字色，避免标题闪烁成默认色。
+        var fg = s.getPropertyValue('--sidebar-text');
+        if(fg) s.setProperty('--brand-title-fg', fg);
+      }
+    }
+    if(bs){
+      if(brand.subtitle !== undefined && brand.subtitle !== null) bs.textContent = brand.subtitle;
+      if(brand.subtitle_size) bs.style.fontSize = Number(brand.subtitle_size) + 'px';
+      if(brand.subtitle_color){
+        s.setProperty('--brand-sub-fg', brand.subtitle_color);
+      }else{
+        s.removeProperty('--brand-sub-fg');
+        var sf = s.getPropertyValue('--sidebar-text');
+        if(sf) s.setProperty('--brand-sub-fg', sf);
+      }
+    }
+  }
+  /* v1.4.0：切换风格后侧栏明暗变了，LOGO 主体亮度要跟着重算。
+     从缓存的「抠好未调色」画布重算，不重复抠图；设置页实时预览也走这里。 */
+  try{
+    var lg = document.querySelector('.brand-logo');
+    if(lg && lg._spmsClean){
+      lg.removeAttribute('data-luma-done');
+      adaptBrandLogoLuma(lg);
+    }
+  }catch(e){}
+}
+/* 备份列表刷新后重建「申请恢复」下拉（文件刚生成时能立刻选中） */
+function refreshBackupSelect(list){
+  var sel = document.getElementById('restore-backup-select');
+  if(!sel || !list) return;
+  var keep = sel.value, html = '';
+  if(!list.length){
+    html = '<option value="">' + TR('暂无可用备份') + TR('（请先在系统设置中创建备份）') + '</option>';
+  }else{
+    list.forEach(function(b){
+      html += '<option value="' + String(b.name).replace(/"/g, '&quot;') + '">'
+            + b.name + MK_O + (b.size / 1024 / 1024).toFixed(1) + 'MB / ' + b.mtime + MK_C + '</option>';
+    });
+  }
+  sel.innerHTML = html;
+  if(keep){
+    for(var i = 0; i < sel.options.length; i++){
+      if(sel.options[i].value === keep){ sel.selectedIndex = i; break; }
+    }
+  }
+  var hidden = document.querySelector('input[name=backup_dir]');
+  if(hidden && list.length) hidden.value = list[0].dir || '';
+}
+/* 通用：AJAX 无刷新保存（任何带 form.ajax-form 的表单）
+   用事件委托挂在 document 上，而不是 querySelectorAll 一次性绑定：
+   ① 不依赖脚本执行的先后；② 后来用 innerHTML 换进来的表单（比如刷新出来的
+   备份列表里的删除按钮）同样有效。以前是静态绑定，列表一刷新，新按钮就退化成
+   普通提交 —— 点一下整页跳走，看着像「按钮把我甩到别的页面」。 */
+document.addEventListener('submit', function(ev){
+  var f = ev.target;
+  if(!f || !f.classList || !f.classList.contains('ajax-form')) return;
+  ev.preventDefault();
+  var btn = ev.submitter || f.querySelector('button[type=submit], input[type=submit]');
+  if(btn) btn.disabled = true;
+  var url = f.getAttribute('action') || location.pathname;
+  var fd = new FormData(f);
+  /* 补上被点击的提交按钮（new FormData 不会自动带 submitter） */
+  if(btn && btn.name){ fd.append(btn.name, btn.value || '1'); }
+  fetch(url, {method:'POST', body:fd, headers:{'X-Requested-With':'XMLHttpRequest'}})
+    .then(function(r){ return r.json().catch(function(){ return {ok:false, msg:TR('响应格式异常')}; }); })
+    .then(function(d){
+      if(btn) btn.disabled = false;
+      smtToast(d.msg || (d.ok ? TR('已保存') : TR('保存失败')), d.ok);
+      if(d.backups_html && document.getElementById('backups-box')){ document.getElementById('backups-box').innerHTML = d.backups_html; }
+      if(d.backups){ refreshBackupSelect(d.backups); }
+      if(d.theme){ applyTheme(d.theme, d.nav, true, d.brand); }
+      if(d.db_path){ var ip = document.querySelector('input[name=db_path]'); if(ip) ip.value = d.db_path; }
+      if(d.msg && d.msg.indexOf(TR('重启')) >= 0){ setTimeout(function(){ location.reload(); }, 3500); }
+    })
+    .catch(function(){ if(btn) btn.disabled = false; smtToast('{{ tr('网络错误') }}，{{ tr('保存失败') }}', false); });
+});
+// 公共审批人选择组件
+function initApproverPicker(opt){
+  const root = document.getElementById(opt.rootId);
+  if(!root) return;
+  let html = '<select class="f-input" name="'+opt.name+'" style="width:100%">';
+  html += '<option value="">'+opt.ph+'</option>';
+  (opt.cands||[]).forEach(function(u){
+    const sel = String(u.id) === String(opt.def) ? 'selected' : '';
+    // 括号也是翻译的一部分：中文用（）英文用 ()，不能让中文全角括号漏进英文界面
+    const roleTxt = (u.role === 'admin') ? TR('最高管理员') : TR('部门经理');
+    html += '<option value="'+u.id+'" '+sel+'>'+TRP('{name}（{role} / {dept}）', {name: u.display_name, role: roleTxt, dept: u.department})+'</option>';
+  });
+  html += '</select>';
+  root.innerHTML = html;
+}
+</script>
+
+<script>
+function closeModal(id){ var el = document.getElementById(id); if(el) el.style.display = 'none'; }
+</script>
+
+<!-- v1.0.26 共享盘状态横幅：断网/维护/大导入时给出明确提示。
+     文案由 /api/share_status 的 tip 字段下发，模板内不新增任何中文词条；
+     颜色用 CSS 系统色关键字，跟随深浅主题，不写死主题色。 -->
+<div id="spms-share-banner" style="display:none;position:fixed;left:0;right:0;top:0;z-index:99999;padding:10px 16px;text-align:center;font-weight:600;background:Canvas;color:CanvasText;border-bottom:3px solid currentColor"></div>
+<script>
+(function(){
+  var box = document.getElementById('spms-share-banner');
+  if(!box) return;
+  var lastEpoch = null;
+  function poll(){
+    fetch('/api/share_status', {cache:'no-store'})
+      .then(function(r){ return r.json(); })
+      .then(function(d){
+        if(!d || !d.enabled) return;
+        // 库被恢复替换 / 断网恢复后重连：epoch 变化让所有客户端丢弃旧页面重载
+        if(lastEpoch !== null && d.epoch !== lastEpoch){ location.reload(); return; }
+        lastEpoch = d.epoch;
+        if(d.tip){ box.textContent = d.tip; box.style.display = 'block'; }
+        else { box.style.display = 'none'; }
+      })
+      .catch(function(){});
+  }
+  poll();
+  setInterval(poll, 5000);
+})();
+</script>
+</body>
+</html>

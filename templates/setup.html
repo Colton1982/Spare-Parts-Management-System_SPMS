@@ -1,0 +1,29 @@
+{# SPMS 备件辅料仓管系统 | 作者：菜鸟大叔 (@rookie-uncle / @Colton1982) | 邮箱：510658927@qq.com | QQ：510658927 | Gitee：https://gitee.com/rookie-uncle | GitHub：https://github.com/Colton1982 | Copyright (c) 2026 rookie-uncle. All rights reserved. | Apache-2.0 #}
+{% extends "base.html" %}
+{% block title %}Setup - Inventory Management System{% endblock %}
+{% block fullpage %}
+<div class="login-wrap">
+  <form class="login-card setup-card" method="post" style="width:560px">
+    <div class="login-logo">&#9881;</div>
+    <h1>Setup Wizard</h1>
+    <p class="login-sub">
+      First run: please choose where the database file is stored. Recommend an internal shared folder so all users share one database.
+    </p>
+    {% with msgs = get_flashed_messages(with_categories=true) %}
+      {% for cat, m in msgs %}
+        <div class="flash flash-{{ cat }}">{{ tr(m) }}</div>
+      {% endfor %}
+    {% endwith %}
+    <label class="f-label">Database file path *</label>
+    <input class="f-input" name="db_path" required placeholder="\\\\192.168.1.100\shared\SparePartsManagement\SPMS.db"
+           value="{{ default_db }}">
+    <p class="muted small ui-hint" style="margin-top:4px">
+      Tip: point it to an internal shared folder for multi-user access; a local path means this database is only on this PC.
+    </p>
+    <label class="f-check"><input type="checkbox" name="demo_data" value="1">
+      Load demo data (parts &amp; transactions for trial; leave unchecked for production)
+    </label>
+    <button class="btn btn-primary btn-block" type="submit">Save &amp; Launch</button>
+  </form>
+</div>
+{% endblock %}

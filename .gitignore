@@ -1,0 +1,26 @@
+# ===== 敏感与运行时文件（严禁提交） =====
+settings.json
+# 会话签名密钥与开发期配置快照：绝不进 git / 发布包
+.secret
+settings_bak_*.json
+data/
+runtime/
+logs/
+__pycache__/
+*.pyc
+
+# ===== 编辑器/系统 =====
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# ===== 内部工作产物（不随开源发布） =====
+concat_worklist.csv
+
+# ===== 发行包与占位空库（源码仓库不收，走 Releases 单独上传） =====
+dist/
+SPMS.db
+*.db-wal
+*.db-shm
