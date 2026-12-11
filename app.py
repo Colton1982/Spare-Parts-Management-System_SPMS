@@ -17113,7 +17113,11 @@ def check_db_configured():
 
 @app.route("/setup", methods=["GET", "POST"])
 def setup():
-    if db_configured():
+    # v1.3.1：数据库初始化失败（db_bad=1）时 db_configured() 仍为真，
+    # 旧逻辑会把用户从 /setup 弹回 dashboard，再被 _db_guard 弹回 /setup → 死循环。
+    # 这里在 db_bad 时强制留在配置页，让用户能重新选库路径自救。
+    global db_bad
+    if db_configured() and not db_bad:
         return redirect(url_for("dashboard"))
     if request.method == "POST":
         db_path = request.form.get("db_path", "").strip()
@@ -17142,6 +17146,8 @@ def setup():
         save_path = _settings.save(cfg)
         config.apply_settings(cfg)
         db.init_db(demo=bool(demo))
+        # v1.3.1：修复成功，清除故障标志，否则 _db_guard 会把后续所有请求继续拦到配置页
+        db_bad = False
         flash(_i18n.t("初始化完成，数据库位置：{0}（配置已保存到 {1}）", _i18n.current_lang()).format(db_path, save_path), "success")
         return redirect(url_for("dashboard"))
     return render_template("setup.html", default_db=config.DEFAULT_DB_PATH)
@@ -19348,11 +19354,13 @@ def _fmt_qty(v):
 
 
 def _fmt_qty_s(v):
-    """列表里的库存数量：最多两位小数，整数不带 .0（5000.0 显示成 5000）"""
-    f = round(_num_finite(v), 2)
-    if float(f).is_integer():
-        return "%d" % f
-    return ("%.2f" % f).rstrip("0").rstrip(".")
+    """列表里的库存数量：整数不带 .0（5000.0 显示成 5000），小数保留有效位。
+
+    v1.3.1：旧版先 round(x, 2) 再格式化，0.004 / 0.001 这类高精度小数（克/米类
+    物料常见）会被截成 0，用户误以为没库存。改为与 _fmt_qty 同一套逻辑：最多
+    六位有效小数并去掉尾零，既不截断精度，又与详情/提示里的数量口径一致。
+    """
+    return _fmt_qty(v)
 
 
 def _qdec(v):
@@ -20871,7 +20879,7 @@ def api_share_status():
 # 降级 / 维护期间仍允许的请求：登录、语言、配置、状态查询、静态资源。
 # 「查询 / 导出 / 报表 / 图表」类 POST 也视为只读，避免只读降级时连查询都用不了。
 _GUARD_SAFE_POST = (
-    "/login", "/logout", "/lang", "/set_lang", "/dbconfig",
+    "/login", "/logout", "/lang", "/set_lang", "/dbconfig", "/setup",
     "/api/share_status", "/static", "/health", "/i18n",
 )
 # v1.3.1：只读 POST 一律显式登记。旧版用正则按路径里的 analy/report/query 等词
@@ -20901,9 +20909,11 @@ def _db_guard():
             and not request.path.startswith("/static/"):
         return redirect(url_for("change_password"))
     # 数据库初始化失败时，自动跳配置页修复，不会直接进不去
+    # v1.3.1：原目标 '/dbconfig' 路由并不存在（实际配置页是 /setup），
+    # 会导致故障态下重定向到 404；统一改为 /setup，并由 setup() 在 db_bad 时放行。
     global db_bad
-    if db_bad and not request.path.startswith('/dbconfig') and not request.path.startswith('/static'):
-        return redirect('/dbconfig')
+    if db_bad and not request.path.startswith('/setup') and not request.path.startswith('/static'):
+        return redirect(url_for('setup'))
     # v1.0.26：共享盘断连 / 系统维护时冻结写入。读请求一律放行；
     # 写事务入口（db_lock）另有 require_writable() 二次兜底，防止白名单误放。
     try:
